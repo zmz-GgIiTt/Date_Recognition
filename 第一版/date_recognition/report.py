@@ -31,7 +31,10 @@ def reason_text(verdict):
 
 def value(row, name):
     field = row["reading"][name.lower()]
-    return (field["date"] or field["digits"]) if field else "未读清"
+    if not field:
+        return "未读清"
+    stamp = field["date"] or field["digits"]
+    return f"{stamp} {field['time']}" if field.get("time") else stamp
 
 
 def describe(row):
@@ -48,6 +51,7 @@ def render_row(row, crops):
     if "error" in row:
         return f"<article><h2>{name}</h2>处理失败 · {escape(row['error'])}</article>"
     v = row["verification"]
+    side = (row["reading"]["pd"] or {}).get("time")
     lines = []
     for code, label in (("PD", "生产日期"), ("BB", "实际截止日")):
         evidence = "未定位"
@@ -55,7 +59,8 @@ def render_row(row, crops):
             png = cv2.imencode(".png", crops[code])[1]
             encoded = base64.b64encode(png).decode("ascii")
             evidence = f'<img alt="{code} 原图局部" src="data:image/png;base64,{encoded}">'
-        lines.append(f'<div class="line"><div><small>{label} · {code}</small>'
+        detail = ("上行含时间" if code == "PD" else "下行") if side else code
+        lines.append(f'<div class="line"><div><small>{label} · {detail}</small>'
                      f'<strong>{value(row, code)}</strong></div>{evidence}</div>')
     rule = "未设置" if row["days"] is None else f"{row['days']} 天（加 {row['days'] - 2} 天）"
     order = escape(v["orderPd"]) if v["orderPd"] else "未提供，生产日未核对"

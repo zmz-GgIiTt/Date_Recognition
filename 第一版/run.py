@@ -23,9 +23,11 @@ def select_photos(args):
     root = tk.Tk()
     root.withdraw()
     try:
+        root_dir = Path(__file__).resolve().parent
+        samples = root_dir.parent / "test_images"
         selected = filedialog.askopenfilenames(
             title="选择瓶盖照片（可多选）", parent=root,
-            initialdir=str(Path(__file__).resolve().parent / "test_images"),
+            initialdir=str(samples if samples.is_dir() else root_dir / "test_images"),
             filetypes=[("照片", "*.png *.jpg *.jpeg *.bmp *.webp")])
         if selected and args.days is None:
             args.days = simpledialog.askinteger(

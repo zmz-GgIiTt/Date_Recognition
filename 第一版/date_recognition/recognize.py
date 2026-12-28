@@ -16,6 +16,17 @@ def parse_line(raw):
     return match.groups() if match else None
 
 
+def parse_side(raw):
+    """A bare date has no field identity until paired with a dated time above."""
+    text = re.sub(r"\s+", "", raw).replace("：", ":")
+    match = re.fullmatch(r"([0-9]{8})((?:[01][0-9]|2[0-3]):[0-5][0-9])", text)
+    if match:
+        return "PD", match[1], match[2]
+    if re.fullmatch(r"[0-9]{8}", text):
+        return "BB", text, None
+    return None
+
+
 def contrast(line):
     gray = cv2.cvtColor(line, cv2.COLOR_BGR2GRAY)
     low, high = np.percentile(gray, (2, 95))
@@ -30,10 +41,11 @@ class Field:
     raw: str
     confidence: float
     corners: np.ndarray  # original image, ordered in reading direction
+    time: str | None = None
 
     def as_dict(self):
         day = parse_code_date(self.digits)
-        return dict(raw=self.raw, digits=self.digits, date=day.isoformat() if day else None,
+        return dict(raw=self.raw, digits=self.digits, date=day.isoformat() if day else None, time=self.time,
                     score=round(self.confidence, 4), corners=self.corners.round().astype(int).tolist())
 
 
@@ -67,6 +79,31 @@ def select_fields(candidates):
     return fields, "STABLE"
 
 
+def select_side(candidates):
+    # The vertical order is in text coordinates, even for rotated photos.
+    dated = [f for f in candidates if f.time]
+    lower = [f for f in candidates if not f.time]
+    if not dated:
+        return {}, "MISSING_FIELD"
+    if len(dated) != 1 or len(lower) > 1:
+        return {}, "AMBIGUOUS"
+    pd = dated[0]
+    if not lower:
+        return {"PD": pd}, "MISSING_FIELD"
+    bb = lower[0]
+    left, right, _, bottom = pd.corners
+    width = np.linalg.norm(right - left)
+    height = np.linalg.norm(bottom - left)
+    u = (right - left) / width
+    gap = (bb.corners.mean(axis=0) - pd.corners.mean(axis=0)) @ np.array([-u[1], u[0]])
+    offset = abs((bb.corners[0] - left) @ u)
+    ratio = np.linalg.norm(bb.corners[1] - bb.corners[0]) / width
+    if (not compatible(pd, bb) or not .40 * height <= gap <= 1.9 * height
+            or offset > .24 * width or ratio > .95):
+        return {}, "AMBIGUOUS"
+    return {"PD": pd, "BB": bb}, "STABLE"
+
+
 def read_pass(engine, image, clockwise, size):
     view = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE) if clockwise else image
     regions = []
@@ -80,6 +117,7 @@ def read_pass(engine, image, clockwise, size):
         return {}, "AMBIGUOUS" if size else "MISSING_FIELD"
 
     candidates = []
+    side = []
     weak = False
     for region in regions:
         crop = region.crop(view)
@@ -89,8 +127,16 @@ def read_pass(engine, image, clockwise, size):
         matches = {}
         for i, (text, score, scores) in enumerate(engine.read_lines(variants)):
             parsed = parse_line(text)
-            if not parsed:
+            side_line = parse_side(text) if not parsed else None
+            if not parsed and not side_line:
                 continue
+            # Spacing between the date and clock varies. Never relax the
+            # threshold for a digit or a colon to accommodate a weak space.
+            if side_line:
+                if len(scores) != len(text):
+                    continue
+                scores = [s for ch, s in zip(text, scores) if not ch.isspace()]
+                score = float(np.mean(scores))
             if score < 0.90 or min(scores) < 0.60:
                 weak = True
                 continue
@@ -99,12 +145,17 @@ def read_pass(engine, image, clockwise, size):
                 corners = np.column_stack((corners[:, 1], image.shape[0] - 1 - corners[:, 0]))
             if i >= 2:
                 corners = np.roll(corners, 2, axis=0)
-            if parsed not in matches or score > matches[parsed].confidence:
-                matches[parsed] = Field(*parsed, text, score, corners)
+            key = parsed or side_line
+            if key not in matches or score > matches[key].confidence:
+                matches[key] = Field(key[0], key[1], text, score, corners,
+                                     time=side_line[2] if side_line else None)
         if len(matches) > 1:
             return {}, "CONFLICT"
-        candidates.extend(matches.values())
-    fields, reason = select_fields(candidates)
+        for key, field in matches.items():
+            (side if len(key) == 3 else candidates).append(field)
+    if candidates and any(f.time for f in side):
+        return {}, "AMBIGUOUS"
+    fields, reason = select_fields(candidates) if candidates else select_side(side)
     if reason == "MISSING_FIELD" and weak:
         reason = "LOW_CONFIDENCE"
     return fields, reason
