@@ -4,12 +4,13 @@ import base64
 from html import escape
 
 import cv2
+from .rules import DEFAULT_DEDUCTION
 
 
 STATUS = {"PASS": "打码通过", "FAIL": "异常", "REVIEW": "待复核"}
 REASONS = {
     "OK": "截止日符合规则", "NO_PRODUCT": "未提供保质期，仅识别日期",
-    "INVALID_RULE": "保质期天数无效", "INVALID_ORDER_PD": "工单日期无效",
+    "INVALID_RULE": "保质期或扣减天数无效", "INVALID_ORDER_PD": "工单日期无效",
     "INVALID_PD": "生产日期不存在", "INVALID_BB": "截止日期不存在",
     "REVERSED": "截止日早于生产日", "MISSING_FIELD": "未读全两行，请重拍",
     "LOW_CONFIDENCE": "文字不清，请重拍", "AMBIGUOUS": "无法确定唯一一组日期，请只拍一个瓶盖",
@@ -37,12 +38,20 @@ def value(row, name):
     return f"{stamp} {field['time']}" if field.get("time") else stamp
 
 
+def rule_text(row):
+    days = row["days"]
+    if days is None:
+        return "未设置保质期"
+    deduction = row.get("deductionDays", DEFAULT_DEDUCTION)
+    return f"保质期 {days} 天 − 扣减 {deduction} 天 = 生产日期后 {days - deduction} 天"
+
+
 def describe(row):
     if "error" in row:
         return f"处理失败 {row['error']}"
     verdict = row["verification"]
     return (f"PD {value(row, 'PD')}  BB {value(row, 'BB')}  "
-            f"应印 {verdict['expectedBb'] or '—'}  {STATUS[verdict['status']]} · "
+            f"{rule_text(row)}  应印 {verdict['expectedBb'] or '—'}  {STATUS[verdict['status']]} · "
             f"{reason_text(verdict)}  {row['elapsedMs']} ms")
 
 
@@ -62,14 +71,14 @@ def render_row(row, crops):
         detail = ("上行含时间" if code == "PD" else "下行") if side else code
         lines.append(f'<div class="line"><div><small>{label} · {detail}</small>'
                      f'<strong>{value(row, code)}</strong></div>{evidence}</div>')
-    rule = "未设置" if row["days"] is None else f"{row['days']} 天（加 {row['days'] - 2} 天）"
+    rule = rule_text(row)
     order = escape(v["orderPd"]) if v["orderPd"] else "未提供，生产日未核对"
     if v["orderPd"] and v["pdDeviationDays"] is None:
         order += "（未核对）"
     return f"""<article><small>{name}　·　{row['elapsedMs']} ms</small>
 <h2 class="{v['status']}">{STATUS[v['status']]}　{reason_text(v)}</h2>
 {''.join(lines)}
-<footer>保质期　{rule}<br>应印截止日　<b>{v['expectedBb'] or '—'}</b><br>工单生产日　{order}</footer></article>"""
+<footer>核验规则　{rule}<br>应印截止日　<b>{v['expectedBb'] or '—'}</b><br>工单生产日　{order}</footer></article>"""
 
 
 def save_report(path, rows, init_ms):

@@ -14,6 +14,31 @@ def int_or_none(value):
 
 
 class DateRulesTests(unittest.TestCase):
+    def test_custom_deduction(self):
+        for deduction, expected, deviation, status in (
+            (0, "2027-01-30", -1, "FAIL"),
+            (1, "2027-01-29", 0, "PASS"),
+            (2, "2027-01-28", 1, "FAIL"),
+            (35, "2026-12-26", 34, "FAIL"),
+        ):
+            with self.subTest(deduction=deduction):
+                result = verify("20261226", "20270129", days=35, deduction=deduction)
+                self.assertEqual((result["expectedBb"], result["bbDeviationDays"], result["status"]),
+                                 (expected, deviation, status))
+        self.assertEqual(verify("20280228", "20280229", days=2, deduction=1)["status"], "PASS")
+        self.assertEqual(verify("20261226", "20261226", days=1, deduction=1)["status"], "PASS")
+        self.assertEqual(verify("20261226", "20270129", days=35, deduction=1,
+                                order_pd="2026-12-25")["reasons"], ["PD_DIFF"])
+
+    def test_invalid_deduction(self):
+        for deduction in (-1, 36, True, None, 1.5, "1"):
+            with self.subTest(deduction=deduction):
+                result = verify("20261226", "20270129", days=35, deduction=deduction)
+                self.assertEqual(result["reasons"], ["INVALID_RULE"])
+                self.assertIsNone(result["expectedBb"])
+        self.assertEqual(verify("20261226", "20261226", days=0, deduction=0)["status"], "REVIEW")
+        self.assertEqual(verify("99991231", "99991231", days=1, deduction=0)["status"], "REVIEW")
+
     def test_documented_cases(self):
         with CASES.open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))

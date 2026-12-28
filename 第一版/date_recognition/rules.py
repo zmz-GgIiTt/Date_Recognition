@@ -4,6 +4,20 @@ import re
 from datetime import date, timedelta
 
 
+DEFAULT_DEDUCTION = 2
+
+
+def rule_error(days: int, deduction: int) -> str | None:
+    """Validate the same two parameters for interactive, CLI and API callers."""
+    if type(days) is not int or days < 1:
+        return "保质期必须是正整数"
+    if type(deduction) is not int or not 0 <= deduction <= days:
+        return "扣减天数必须是 0 到保质期天数之间的整数"
+    if days - deduction > (date.max - date.min).days:
+        return "核验天数超出日期范围"
+    return None
+
+
 def _has_eight_digits(value: str | None) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9]{8}", value) is not None
 
@@ -23,6 +37,7 @@ def verify(
     bb8: str | None,
     *,
     days: int | None = None,
+    deduction: int = DEFAULT_DEDUCTION,
     order_pd: str | None = None,
     reading: str = "STABLE",
 ) -> dict:
@@ -72,10 +87,10 @@ def verify(
 
     if days is None:
         pending.append("NO_PRODUCT")
-    elif not isinstance(days, int) or days < 2 or days - 2 > (date.max - pd).days:
+    elif rule_error(days, deduction) or days - deduction > (date.max - pd).days:
         pending.append("INVALID_RULE")
     else:
-        expected_bb = pd + timedelta(days=days - 2)
+        expected_bb = pd + timedelta(days=days - deduction)
         bb_delta = (bb - expected_bb).days
 
     # Independent mismatches take precedence over missing comparison data.
