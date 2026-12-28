@@ -1,0 +1,128 @@
+"""Read one photo. Product and work-order information never enter this module."""
+
+from dataclasses import dataclass
+import re
+
+import cv2
+import numpy as np
+
+from .ocr import ink_regions
+from .rules import parse_code_date
+
+
+def parse_line(raw):
+    text = re.sub(r"\s+", "", raw).upper().replace("：", ":")
+    match = re.fullmatch(r"(PD|BB):([0-9]{8})", text)
+    return match.groups() if match else None
+
+
+def contrast(line):
+    gray = cv2.cvtColor(line, cv2.COLOR_BGR2GRAY)
+    low, high = np.percentile(gray, (2, 95))
+    out = (gray.astype(np.float32) - low) * (255 / max(1, high - low))
+    return cv2.cvtColor(np.clip(out, 0, 255).astype("uint8"), cv2.COLOR_GRAY2BGR)
+
+
+@dataclass
+class Field:
+    name: str
+    digits: str
+    raw: str
+    confidence: float
+    corners: np.ndarray  # original image, ordered in reading direction
+
+    def as_dict(self):
+        day = parse_code_date(self.digits)
+        return dict(raw=self.raw, digits=self.digits, date=day.isoformat() if day else None,
+                    score=round(self.confidence, 4), corners=self.corners.round().astype(int).tolist())
+
+
+def compatible(a, b):
+    """Require similarly oriented, nearby lines before combining PD and BB."""
+    start, end, _, bottom = a.corners
+    axis = end - start
+    width = np.linalg.norm(axis)
+    height = np.linalg.norm(bottom - start)
+    other = b.corners[1] - b.corners[0]
+    other_width = np.linalg.norm(other)
+    if not (0.55 * width <= other_width <= 1.8 * width):
+        return False
+    unit = axis / width
+    shift = b.corners.mean(axis=0) - a.corners.mean(axis=0)
+    spacing = abs(shift @ np.array([-unit[1], unit[0]]))
+    return (unit @ other > 0.9 * other_width and abs(shift @ unit) < width * 0.55
+            and 0.35 * height <= spacing <= 3.0 * height)
+
+
+def select_fields(candidates):
+    fields = {}
+    for item in candidates:
+        if item.name in fields:
+            return {}, "AMBIGUOUS"
+        fields[item.name] = item
+    if len(fields) < 2:
+        return fields, "MISSING_FIELD"
+    if not compatible(fields["PD"], fields["BB"]):
+        return {}, "AMBIGUOUS"
+    return fields, "STABLE"
+
+
+def read_pass(engine, image, clockwise, size):
+    view = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE) if clockwise else image
+    regions = []
+    detected = engine.detect(view, size) if size else ink_regions(view)
+    for region in detected:
+        a, b, _, d = region.corners
+        aspect = np.linalg.norm(b - a) / np.linalg.norm(d - a)
+        if 3 <= aspect <= 16:
+            regions.append(region)
+    if len(regions) > 12:
+        return {}, "AMBIGUOUS" if size else "MISSING_FIELD"
+
+    candidates = []
+    weak = False
+    for region in regions:
+        crop = region.crop(view)
+        enhanced = contrast(crop)
+        # Both directions on one crop are alternatives, not independent votes.
+        variants = [crop, enhanced, crop[::-1, ::-1], enhanced[::-1, ::-1]]
+        matches = {}
+        for i, (text, score, scores) in enumerate(engine.read_lines(variants)):
+            parsed = parse_line(text)
+            if not parsed:
+                continue
+            if score < 0.90 or min(scores) < 0.60:
+                weak = True
+                continue
+            corners = region.corners.copy()
+            if clockwise:
+                corners = np.column_stack((corners[:, 1], image.shape[0] - 1 - corners[:, 0]))
+            if i >= 2:
+                corners = np.roll(corners, 2, axis=0)
+            if parsed not in matches or score > matches[parsed].confidence:
+                matches[parsed] = Field(*parsed, text, score, corners)
+        if len(matches) > 1:
+            return {}, "CONFLICT"
+        candidates.extend(matches.values())
+    fields, reason = select_fields(candidates)
+    if reason == "MISSING_FIELD" and weak:
+        reason = "LOW_CONFIDENCE"
+    return fields, reason
+
+
+def recognize(engine, image):
+    """Try orthogonal text layouts, then a larger detection resolution if needed."""
+    best, reason = {}, "MISSING_FIELD"
+    for size in (736, None, 1120):
+        for clockwise in (False, True):
+            found, state = read_pass(engine, image, clockwise, size)
+            if state in ("CONFLICT", "AMBIGUOUS"):
+                return {}, state
+            if any(best[key].digits != found[key].digits for key in best.keys() & found.keys()):
+                return {}, "CONFLICT"
+            if state == "STABLE":
+                return found, state
+            # Never assemble a complete pair from different detections.
+            if len(found) > len(best) or (not best and state == "LOW_CONFIDENCE"):
+                best, reason = found, state
+    return best, reason

@@ -1,0 +1,7 @@
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+paddlepaddle==3.2.2
+Pillow==13.0.0
+PyYAML==6.0.5
+setuptools==75.8.0
+packaging==26.4
