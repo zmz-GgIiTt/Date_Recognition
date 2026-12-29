@@ -10,7 +10,7 @@ import java.util.*;
  * The factory catalog is a first-install seed only. Migrations keep unknown keys.
  */
 final class Products {
-    static final int SCHEMA=2;
+    static final int SCHEMA=3;
     private final Path file;
     private JSONObject data;
     private String committed;
@@ -49,6 +49,7 @@ final class Products {
             if(!x.has("selected"))x.put("selected",-1);
             x.put("schema",2);
         }
+        if(v<3)x.put("schema",3);
         return x;
     }
     static int cut(JSONObject root,JSONObject item){
@@ -61,6 +62,19 @@ final class Products {
         JSONArray groups=root.getJSONArray("groups"),items=root.getJSONArray("products");
         int d=root.getInt("defaultCut"),selected=root.getInt("selected");
         if(d<0||d>9||selected< -1||selected>=items.length())throw new IOException("档案设置无效");
+        int ruleGroup=root.optInt("ruleGroup",-1),ruleDays=root.optInt("ruleDays",0),ruleCut=root.optInt("ruleCut",-1);
+        if(ruleGroup< -1||ruleGroup>=groups.length()||ruleDays<0||ruleDays>9999||ruleCut< -1||ruleCut>9||
+                (ruleGroup>=0 && (groups.getJSONObject(ruleGroup).optInt("days")<=0||ruleDays!=0))||
+                (selected>=0&&(ruleGroup>=0||ruleDays>0))||
+                (ruleDays>0&&(ruleCut<0?d:ruleCut)>ruleDays))
+            throw new IOException("请检查当前核验规则，扣减不能超过保质期");
+        if(root.has("extras")){
+            JSONArray extras=root.getJSONArray("extras");
+            for(int i=0;i<extras.length();i++)
+                if(extras.getInt(i)<1||extras.getInt(i)>9999)throw new IOException("常用天数无效");
+        }
+        if(root.has("autoMask")&&(root.getInt("autoMask")<0||root.getInt("autoMask")>15))
+            throw new IOException("自动分组条件无效");
         for(JSONArray set:new JSONArray[]{groups,items}){
             Set<String> names=new HashSet<>();
             for(int i=0;i<set.length();i++){
@@ -112,12 +126,122 @@ final class Products {
     int defaultCut(){return data.optInt("defaultCut",2);}
     boolean option(String k){return data.optBoolean(k,false);}
     JSONObject group(int id){return array("groups").optJSONObject(id);}
-    Entry current(){return selectedIndex()<0?null:at(selectedIndex());}
+    static final int[] PRESETS={30,35,40,45,60,90};
+    static final int LIFE=1,CUT=2,LOCATION=4,FORMAT=8;
+    int selectedGroup(){return data.optInt("ruleGroup",-1);}
+    int selectedDays(){return data.optInt("ruleDays",0);}
+    int autoMask(){return data.optInt("autoMask",0);}
+    static void productRule(JSONObject x,int index)throws Exception{
+        x.put("selected",index);
+        x.remove("ruleGroup");x.remove("ruleDays");x.remove("ruleCut");
+    }
+    static void groupRule(JSONObject x,int id)throws Exception{
+        productRule(x,-1);
+        x.put("ruleGroup",id);
+    }
+    static void dayRule(JSONObject x,int days,int cut)throws Exception{
+        if(days<1)throw new IOException("保质期至少 1 天");
+        productRule(x,-1);
+        x.put("ruleDays",days).put("ruleCut",cut);
+    }
+    SortedSet<Integer> presets(){
+        SortedSet<Integer> days=new TreeSet<>();
+        for(int n:PRESETS)days.add(n);
+        JSONArray extras=array("extras");
+        for(int i=0;i<extras.length();i++)days.add(extras.optInt(i));
+        return days;
+    }
+    static void toggleExtra(JSONObject x,int n)throws Exception{
+        for(int p:PRESETS)if(n==p)throw new IOException("已在常用天数中");
+        JSONArray list=x.optJSONArray("extras");
+        if(list==null)x.put("extras",list=new JSONArray());
+        for(int i=0;i<list.length();i++)if(list.getInt(i)==n){list.remove(i);return;}
+        list.put(n);
+    }
+    Entry current(){
+        if(selectedIndex()>=0)return at(selectedIndex());
+        if(selectedGroup()>=0)return new Entry(selectedGroup(),0,-1);
+        return selectedDays()==0?null:new Entry(-1,selectedDays(),data.optInt("ruleCut",-1));
+    }
+    void updateMembers(JSONObject root,int id,boolean[] included)throws Exception{
+        int n=group(id).optInt("days");
+        if(n<=0||included.length!=size())throw new IOException("分组无效");
+        for(int i=0;i<size();i++){
+            Entry e=at(i);
+            if(included[i]==(e.group==id))continue;
+            JSONObject item=root.getJSONArray("products").getJSONObject(i);
+            if(included[i]){
+                if(e.days<=0)throw new IOException("请先确认年、月产品的按天规则");
+                item.put("group",id).put("days",n);
+            }else{
+                item.put("group",-1).put("days",e.days).put("cut",e.cut);
+            }
+        }
+    }
+    void dissolve(JSONObject root,int id)throws Exception{
+        for(int j=0;j<size();j++){
+            JSONObject item=root.getJSONArray("products").getJSONObject(j);
+            Entry e=at(j);
+            if(e.group==id)item.put("group",-1).put("days",e.days).put("cut",e.cut);
+            else if(e.group>id)item.put("group",e.group-1);
+        }
+        if(selectedGroup()==id)dayRule(root,current().days,current().cut);
+        else if(selectedGroup()>id)groupRule(root,selectedGroup()-1);
+        root.getJSONArray("groups").remove(id);
+    }
+    // Rebuild this index from effective values. It never mutates manual groups or product rules.
+    Map<String,List<Integer>> buckets(int mask){
+        Map<String,List<Integer>> result=new LinkedHashMap<>();
+        if(mask==0)return result;
+        for(int i=0;i<size();i++){
+            Entry e=at(i);
+            if(e.row.optBoolean("disabled"))continue;
+            List<String> parts=new ArrayList<>();
+            if((mask&LIFE)!=0)parts.add(e.period);
+            if((mask&CUT)!=0)parts.add(e.days>0?"扣 "+e.cut+" 天":"不按天核算");
+            if((mask&LOCATION)!=0){
+                String pos=e.row.optString("location","").trim();
+                parts.add(pos.isEmpty()?"位置未填":pos);
+            }
+            if((mask&FORMAT)!=0)parts.add(e.row.optBoolean("plain")?"无前缀双行":"常规喷码");
+            result.computeIfAbsent(String.join(" · ",parts),k->new ArrayList<>()).add(i);
+        }
+        if((mask&LIFE)!=0){
+            List<String> keys=new ArrayList<>(result.keySet());
+            keys.sort(Comparator.comparingInt(k->{
+                int days=at(result.get(k).get(0)).days;
+                return days==0?Integer.MAX_VALUE:days;
+            }));
+            Map<String,List<Integer>> sorted=new LinkedHashMap<>();
+            for(String key:keys)sorted.put(key,result.get(key));
+            return sorted;
+        }
+        return result;
+    }
+    Map<String,Entry> variants(List<Integer> indices){
+        Map<String,Entry> result=new TreeMap<>();
+        for(int index:indices){
+            Entry e=at(index);
+            if(e.days>0)result.put(e.days+" 天 · 扣 "+e.cut+" 天",e);
+        }
+        return result;
+    }
     Entry at(int i){return new Entry(array("products").optJSONObject(i));}
     final class Entry {
         final JSONObject row;
         final int days,group,cut;
         final String name,period,source;
+        Entry(int id,int n,int override){
+            group=id;
+            JSONObject g=group(id);
+            row=new JSONObject();
+            days=g==null?n:g.optInt("days");
+            int fixed=g==null?override:g.optInt("cut",-1);
+            cut=fixed<0?defaultCut():fixed;
+            source=fixed<0?"软件":g==null?"指定":"分组";
+            period=days+" 天";
+            name=g==null?"保质期 · "+period:"分组 · "+g.optString("name");
+        }
         Entry(JSONObject p){
             row=p;
             String spec=p.optString("spec","");

@@ -80,7 +80,7 @@ public final class Rules {
 
         LocalDate expected = null;
         if (days == null) {
-            missing.add("请选择产品");
+            missing.add("请选择产品、保质期或分组");
         } else if (days == 0) {
             missing.add("年或月标示，未按天核算");
         } else if (days < 1 || days > 9999 || cut < 0 || cut > Math.min(days,9) ||

@@ -12,7 +12,7 @@ function Check-Exit { if($LASTEXITCODE) { throw "Build step failed with exit cod
 New-Item -ItemType Directory -Force -Path "$w\classes","$w\dex",$dest | Out-Null
 $manifest=Get-Content -LiteralPath "$PSScriptRoot\AndroidManifest.xml" -Encoding utf8 -Raw
 if($UpgradeFixture){
-    $manifest=$manifest.Replace('versionCode="2"','versionCode="1"').Replace('versionName="0.2.0"','versionName="0.2.0-test"')
+    $manifest=$manifest -replace 'android:versionCode="\d+"','android:versionCode="1"' -replace 'android:versionName="[^"]+"','android:versionName="upgrade-test"'
     $apk="$base\.build\upgrade-fixture.apk"
 }else{
     $v=([xml]$manifest).manifest.versionName

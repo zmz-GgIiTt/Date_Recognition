@@ -25,7 +25,8 @@ public final class DeviceTest extends Instrumentation {
             log.append("products=").append(p.size()).append(" groups=").append(p.array("groups").length())
                .append(" default=").append(p.defaultCut()).append(" thumbnails=").append(p.option("photo"));
             if(p.current()!=null)log.append(" selected=").append(p.current().name).append(" days=").append(p.current().days)
-                .append(" cut=").append(p.current().row.optInt("cut",-1));
+                .append(" cut=").append(p.current().cut);
+            log.append(" autoMask=").append(p.autoMask()).append(" manualGroup=").append(p.selectedGroup());
             try(History h=new History(getTargetContext());android.database.Cursor c=h.rows("",0)){
                 log.append(" records=").append(c.getCount()).append("\n");
             }

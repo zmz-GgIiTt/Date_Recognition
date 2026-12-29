@@ -11,7 +11,29 @@ public class UpgradeTest {
         byte[] seed=Files.readAllBytes(Paths.get("procedure/android/assets/catalog.json"));
         Path dir=Files.createTempDirectory(Paths.get(".build"),"migration-");
         Products a=new Products(dir,seed);
-        expect(a.size()==40&&a.array("groups").length()==7,"seed");
+        expect(a.size()==40&&a.array("groups").length()==0&&a.autoMask()==0,"no forced groups");
+        expect(a.presets().size()==6&&a.presets().contains(35),"day presets");
+        a.change(x->Products.dayRule(x,35,-1));
+        expect(a.current().cut==2&&a.current().days==35&&a.selectedIndex()==-1,"day only");
+        expect(Rules.check("20261221","20270123",null,a.current().days,null,a.current().cut).status.equals("PASS"),"verify without product");
+        a.change(x->x.put("defaultCut",1));
+        expect(a.current().cut==1,"inherited deduction");
+        a.change(x->{Products.dayRule(x,1035,0);Products.toggleExtra(x,1035);x.put("autoMask",3);});
+        Products reload=new Products(dir,new byte[0]);
+        expect(reload.current().cut==0&&reload.current().days==1035&&reload.presets().contains(1035)&&reload.autoMask()==3,"persist choice");
+        a.change(x->{Products.toggleExtra(x,1035);Products.productRule(x,0);});
+        expect(!a.presets().contains(1035)&&a.selectedDays()==0,"switch back");
+        try{a.change(x->Products.dayRule(x,2,3));throw new AssertionError();}catch(java.io.IOException ok){}
+        expect(a.selectedIndex()==0,"invalid selection rollback");
+        // Simulate upgrading from the original product-based release.
+        JSONObject v2=new JSONObject(new String(seed,StandardCharsets.UTF_8)).put("schema",2);
+        JSONArray gs=v2.getJSONArray("groups");
+        gs.put(new JSONObject().put("name","组甲").put("days",30));
+        gs.put(new JSONObject().put("name","组乙").put("days",35));
+        for(int i=0;i<a.size();i++)if(a.at(i).days==35)v2.getJSONArray("products").getJSONObject(i).put("group",1);
+        Files.write(dir.resolve("products.json"),v2.toString().getBytes(StandardCharsets.UTF_8));
+        a=new Products(dir,seed);
+        expect(a.size()==40&&a.group(1).getString("name").equals("组乙"),"v2 groups");
         a.change(x->{
             x.put("defaultCut",1).put("photo",true).put("selected",0).put("extension","keep");
             x.getJSONArray("products").getJSONObject(0).put("cut",0).put("name","私人产品");
@@ -20,6 +42,26 @@ public class UpgradeTest {
         Products b=new Products(dir,new byte[0]);
         expect(b.size()==40&&b.defaultCut()==1&&b.option("photo")&&b.current().cut==0&&b.current().name.contains("私人产品"),"retained");
         expect(b.at(1).cut==3&&b.at(4).cut==1,"priority");
+        Map<String,List<Integer>> byDays=b.buckets(Products.LIFE);
+        expect(byDays.get("35 天").size()==15&&b.variants(byDays.get("35 天")).size()==2,"mixed groups");
+        expect(b.buckets(3).get("35 天 · 扣 0 天").size()==1,"combined criteria");
+        b.change(x->{Products.groupRule(x,1);x.put("autoMask",15);});
+        expect(b.current().days==35&&b.current().cut==3&&b.selectedIndex()==-1,"group ignores product override");
+        b.change(x->x.getJSONArray("groups").getJSONObject(1).put("days",36));
+        expect(b.current().days==36&&b.buckets(1).get("36 天").size()==15&&b.at(0).cut==0,"live grouping");
+        boolean[] members=new boolean[b.size()];
+        members[0]=true;
+        b.change(x->b.updateMembers(x,0,members));
+        expect(b.at(0).days==30&&b.at(0).cut==0&&b.buckets(1).get("30 天").size()==5,"join group");
+        members[0]=false;
+        b.change(x->b.updateMembers(x,0,members));
+        expect(b.at(0).group==-1&&b.at(0).days==30&&b.at(0).cut==0,"leave group");
+        b.change(x->b.dissolve(x,0));
+        expect(b.selectedGroup()==0&&b.current().cut==3,"group index");
+        b.change(x->b.dissolve(x,0));
+        expect(b.selectedGroup()==-1&&b.selectedDays()==36&&b.current().cut==3&&b.at(0).cut==0,"dissolve");
+        b.change(x->Products.productRule(x,0));
+        expect(b.current().cut==0&&b.selectedDays()==0,"product overrides group");
         byte[] snapshot=b.exportData();
         expect(new JSONObject(new String(snapshot,StandardCharsets.UTF_8)).getString("extension").equals("keep"),"unknown keys");
         try{b.change(x->x.put("defaultCut",15));throw new AssertionError();}catch(java.io.IOException ok){}
