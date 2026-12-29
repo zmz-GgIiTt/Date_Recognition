@@ -10,7 +10,7 @@ import java.util.*;
  * The factory catalog is a first-install seed only. Migrations keep unknown keys.
  */
 final class Products {
-    static final int SCHEMA=3;
+    static final int SCHEMA=4;
     private final Path file;
     private JSONObject data;
     private String committed;
@@ -49,7 +49,7 @@ final class Products {
             if(!x.has("selected"))x.put("selected",-1);
             x.put("schema",2);
         }
-        if(v<3)x.put("schema",3);
+        if(v<SCHEMA)x.put("schema",SCHEMA);
         return x;
     }
     static int cut(JSONObject root,JSONObject item){
@@ -73,8 +73,9 @@ final class Products {
             for(int i=0;i<extras.length();i++)
                 if(extras.getInt(i)<1||extras.getInt(i)>9999)throw new IOException("常用天数无效");
         }
-        if(root.has("autoMask")&&(root.getInt("autoMask")<0||root.getInt("autoMask")>15))
+        if(root.has("autoMask")&&(root.getInt("autoMask")<0||root.getInt("autoMask")>=(1<<BUILT_INS.size())))
             throw new IOException("自动分组条件无效");
+        validateFields(root,items);
         for(JSONArray set:new JSONArray[]{groups,items}){
             Set<String> names=new HashSet<>();
             for(int i=0;i<set.length();i++){
@@ -189,24 +190,150 @@ final class Products {
         else if(selectedGroup()>id)groupRule(root,selectedGroup()-1);
         root.getJSONArray("groups").remove(id);
     }
+    static final List<String> BUILT_INS=Collections.unmodifiableList(Arrays.asList(
+        "保质期","扣减天数","喷码位置","喷码格式","规格","日期标示方式","起算方式"));
+    static final String[] SCOPES={"生产日＋到期日","保质期＋到期日（已确认 ≥6 个月）","保质期＋到期日（已确认 ≤20 cm²）","适用条件待确认"};
+    static final String[] STARTS={"待确认","生产当天为第 1 天","生产次日为第 1 天"};
+    static List<String> strings(JSONArray a){
+        List<String> names=new ArrayList<>();
+        if(a!=null)for(int i=0;i<a.length();i++)names.add(a.optString(i));
+        return names;
+    }
+    List<String> customFields(){return strings(array("customFields"));}
+    List<String> allFields(){
+        List<String> fields=new ArrayList<>(BUILT_INS);
+        fields.addAll(customFields());
+        return fields;
+    }
+    static List<String> builtIns(int mask){
+        List<String> fields=new ArrayList<>();
+        for(int i=0;i<BUILT_INS.size();i++)if((mask&(1<<i))!=0)fields.add(BUILT_INS.get(i));
+        return fields;
+    }
+    List<String> grouping(){
+        List<String> fields=builtIns(autoMask());
+        fields.addAll(strings(array("groupFields")));
+        return fields;
+    }
+    static void setGrouping(JSONObject x,List<String> fields)throws Exception{
+        int mask=0;
+        JSONArray custom=new JSONArray();
+        for(String field:fields){
+            int i=BUILT_INS.indexOf(field);
+            if(i<0)custom.put(field);else mask|=1<<i;
+        }
+        x.put("autoMask",mask).put("groupFields",custom);
+    }
+    static void checkField(String name,Collection<String> existing)throws IOException{
+        if(name.trim().isEmpty()||!name.equals(name.trim())||name.contains("\n"))throw new IOException("请输入属性名称");
+        if(BUILT_INS.contains(name)||Arrays.asList("产品名称","名称","保质期天数","生效扣减天数","扣减").contains(name))
+            throw new IOException("该名称已用于内置属性");
+        for(String old:existing)if(old.equalsIgnoreCase(name))throw new IOException("属性名称重复");
+    }
+    private static void validateFields(JSONObject x,JSONArray items)throws Exception{
+        List<String> defined=new ArrayList<>();
+        for(String key:new String[]{"customFields","groupFields"}){
+            if(!x.has(key))continue;
+            JSONArray list=x.getJSONArray(key);
+            Set<String> unique=new HashSet<>();
+            for(int i=0;i<list.length();i++){
+                if(!(list.get(i) instanceof String))throw new IOException("属性名称无效");
+                String name=list.getString(i);
+                if(key.equals("customFields")){checkField(name,defined);defined.add(name);}
+                else if(!defined.contains(name)||!unique.add(name))throw new IOException("分组属性无效");
+            }
+        }
+        for(int i=0;i<items.length();i++){
+            JSONObject row=items.getJSONObject(i);
+            if(!row.has("attributes"))continue;
+            JSONObject values=row.getJSONObject("attributes");
+            for(Iterator<String> it=values.keys();it.hasNext();){
+                String name=it.next();
+                if(!defined.contains(name)||!(values.get(name) instanceof String))throw new IOException("产品属性无效");
+            }
+        }
+    }
+    // Change definitions, stored values and selected criteria within one atomic settings write.
+    static void editField(JSONObject x,String old,String name)throws Exception{
+        List<String> fields=strings(x.optJSONArray("customFields"));
+        if(old==null){
+            checkField(name,fields);
+            fields.add(name);
+        }else{
+            int index=fields.indexOf(old);
+            if(index<0)throw new IOException("属性不存在");
+            fields.remove(index);
+            if(name!=null){checkField(name,fields);fields.add(index,name);}
+            List<String> selected=strings(x.optJSONArray("groupFields"));
+            int pos=selected.indexOf(old);
+            if(pos>=0){
+                if(name==null)selected.remove(pos);else selected.set(pos,name);
+                x.put("groupFields",new JSONArray(selected));
+            }
+            JSONArray rows=x.getJSONArray("products");
+            for(int i=0;i<rows.length();i++){
+                JSONObject values=rows.getJSONObject(i).optJSONObject("attributes");
+                if(values==null||!values.has(old))continue;
+                Object value=values.remove(old);
+                if(name!=null)values.put(name,value);
+            }
+        }
+        x.put("customFields",new JSONArray(fields));
+    }
+    static void saveValues(JSONObject x,JSONObject row,Map<String,String> input)throws Exception{
+        JSONObject values=new JSONObject();
+        List<String> fields=strings(x.optJSONArray("customFields"));
+        for(Map.Entry<String,String> pair:input.entrySet()){
+            String name=pair.getKey(),value=pair.getValue().trim();
+            if(!fields.contains(name)){checkField(name,fields);fields.add(name);}
+            if(!value.isEmpty())values.put(name,value);
+        }
+        row.put("attributes",values);
+        x.put("customFields",new JSONArray(fields));
+    }
+    static String choice(String[] names,int index){
+        return index>=0&&index<names.length?names[index]:"";
+    }
+    String value(Entry e,String field){
+        switch(field){
+            case "保质期":return e.period;
+            case "扣减天数":return e.days>0?"扣 "+e.cut+" 天":"不按天核算";
+            case "喷码位置":return e.row.optString("location","").trim();
+            case "喷码格式":return e.row.optBoolean("plain")?"无前缀双行":"常规喷码";
+            case "规格":return e.row.optString("spec","").trim();
+            case "日期标示方式":return choice(SCOPES,e.row.optInt("scope"));
+            case "起算方式":return choice(STARTS,e.row.optInt("start"));
+            default:
+                JSONObject attrs=e.row.optJSONObject("attributes");
+                return attrs==null?"":attrs.optString(field,"").trim();
+        }
+    }
+    static String fieldLabel(String key,String value){
+        if(value.isEmpty())return key+"未填";
+        if(key.equals("保质期")||key.equals("扣减天数")||key.equals("喷码格式"))return value;
+        return key+"「"+value.replace("」","」」")+"」";
+    }
+    String details(Entry entry){
+        List<String> parts=new ArrayList<>();
+        for(String field:customFields()){
+            String text=value(entry,field);
+            if(!text.isEmpty())parts.add(field+" "+text);
+        }
+        return String.join(" · ",parts);
+    }
     // Rebuild this index from effective values. It never mutates manual groups or product rules.
-    Map<String,List<Integer>> buckets(int mask){
+    Map<String,List<Integer>> buckets(int mask){return buckets(builtIns(mask));}
+    Map<String,List<Integer>> buckets(List<String> fields){
         Map<String,List<Integer>> result=new LinkedHashMap<>();
-        if(mask==0)return result;
+        if(fields.isEmpty())return result;
         for(int i=0;i<size();i++){
             Entry e=at(i);
             if(e.row.optBoolean("disabled"))continue;
             List<String> parts=new ArrayList<>();
-            if((mask&LIFE)!=0)parts.add(e.period);
-            if((mask&CUT)!=0)parts.add(e.days>0?"扣 "+e.cut+" 天":"不按天核算");
-            if((mask&LOCATION)!=0){
-                String pos=e.row.optString("location","").trim();
-                parts.add(pos.isEmpty()?"位置未填":pos);
-            }
-            if((mask&FORMAT)!=0)parts.add(e.row.optBoolean("plain")?"无前缀双行":"常规喷码");
+            for(String key:fields)parts.add(fieldLabel(key,value(e,key)));
             result.computeIfAbsent(String.join(" · ",parts),k->new ArrayList<>()).add(i);
         }
-        if((mask&LIFE)!=0){
+        if(fields.contains("保质期")){
             List<String> keys=new ArrayList<>(result.keySet());
             keys.sort(Comparator.comparingInt(k->{
                 int days=at(result.get(k).get(0)).days;

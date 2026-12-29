@@ -62,6 +62,30 @@ public class UpgradeTest {
         expect(b.selectedGroup()==-1&&b.selectedDays()==36&&b.current().cut==3&&b.at(0).cut==0,"dissolve");
         b.change(x->Products.productRule(x,0));
         expect(b.current().cut==0&&b.selectedDays()==0,"product overrides group");
+        b.change(x->{
+            Products.editField(x,null,"品牌");
+            Products.saveValues(x,x.getJSONArray("products").getJSONObject(0),Map.of("品牌"," A ","产线","1"));
+            Products.saveValues(x,x.getJSONArray("products").getJSONObject(1),Map.of("品牌","A","产线","2"));
+            Products.setGrouping(x,List.of("品牌"));
+        });
+        expect(b.autoMask()==0&&b.grouping().equals(List.of("品牌")),"custom grouping only");
+        expect(b.buckets(b.grouping()).get("品牌「A」").size()==2&&b.buckets(b.grouping()).get("品牌未填").size()==38,"blank and filled");
+        expect(b.buckets(List.of("品牌","产线")).size()==3,"custom field intersection");
+        expect(b.buckets(List.of("规格")).size()>1,"spec grouping");
+        b.change(x->Products.editField(x,"品牌","客户"));
+        expect(b.grouping().equals(List.of("客户"))&&b.value(b.at(0),"客户").equals("A"),"rename and retain");
+        b.change(x->Products.setGrouping(x,List.of("保质期","客户","产线","起算方式")));
+        Products resumed=new Products(dir,seed);
+        expect(resumed.grouping().equals(b.grouping())&&resumed.value(resumed.at(1),"产线").equals("2"),"custom fields on restart");
+        byte[] restoredData=b.exportData();
+        b.change(x->Products.editField(x,"客户",null));
+        expect(!b.grouping().contains("客户")&&b.value(b.at(0),"客户").isEmpty()&&b.value(b.at(0),"产线").equals("1"),"delete attribute");
+        b.restore(new JSONObject(new String(restoredData,StandardCharsets.UTF_8)));
+        expect(b.value(b.at(1),"客户").equals("A")&&b.grouping().contains("客户")&&b.current().cut==0,"restore custom fields");
+        for(String invalid:new String[]{"","客户","规格","保质期","  "}){
+            try{b.change(x->Products.editField(x,null,invalid));throw new AssertionError();}catch(java.io.IOException ok){}
+        }
+        try{b.change(x->Products.setGrouping(x,List.of("不存在")));throw new AssertionError();}catch(java.io.IOException ok){}
         byte[] snapshot=b.exportData();
         expect(new JSONObject(new String(snapshot,StandardCharsets.UTF_8)).getString("extension").equals("keep"),"unknown keys");
         try{b.change(x->x.put("defaultCut",15));throw new AssertionError();}catch(java.io.IOException ok){}

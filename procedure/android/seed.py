@@ -24,7 +24,7 @@ def catalog(path):
                           plain=bool(re.match(r'^\d{8}',example) and len(re.findall(r'\d{8}', example))==2))
                 if slot in rows and item!=rows[slot]: raise ValueError(slot)
                 rows[slot]=item
-    return dict(schema=3,products=list(rows.values()),groups=[],selected=-1,defaultCut=2,history=[])
+    return dict(schema=4,products=list(rows.values()),groups=[],selected=-1,defaultCut=2,history=[])
 
 if __name__=='__main__':
     data=catalog(sys.argv[1])

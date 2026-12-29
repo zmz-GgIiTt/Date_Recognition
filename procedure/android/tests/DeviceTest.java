@@ -22,6 +22,14 @@ public final class DeviceTest extends Instrumentation {
         try {
             AssetManager a=getTargetContext().getAssets(), test=getContext().getAssets();
             Products p=new Products(getTargetContext().getFilesDir().toPath(),read(a,"catalog.json"));
+            String[] names={"安","波","大","桂","柠","三","西","橙","芝","Fudi","nb","123"};
+            StringBuilder letters=new StringBuilder();
+            for(String name:names)letters.append(ProductOrder.initial(name));
+            log.append("initials=").append(letters).append("\n");
+            if(!"ABDGNSXCZFN#".contentEquals(letters))throw new AssertionError("name order");
+            java.util.List<Integer> order=ProductOrder.sorted(p);
+            if(new java.util.HashSet<>(order).size()!=p.size())throw new AssertionError("lost product");
+            log.append("customFields=").append(p.customFields().size()).append(" grouping=").append(p.grouping()).append("\n");
             log.append("products=").append(p.size()).append(" groups=").append(p.array("groups").length())
                .append(" default=").append(p.defaultCut()).append(" thumbnails=").append(p.option("photo"));
             if(p.current()!=null)log.append(" selected=").append(p.current().name).append(" days=").append(p.current().days)

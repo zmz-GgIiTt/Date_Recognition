@@ -31,6 +31,7 @@ import java.io.IOException;
 import android.widget.*;
 import org.json.*;
 import java.time.LocalDate;
+import java.util.*;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -196,7 +197,7 @@ public final class Screen {
         int selected=products.selectedIndex(),group=products.selectedGroup();
         int mode=selected>=0?0:products.selectedDays()>0?1:group>=0?2:-1;
         segments(new String[]{"按产品","按保质期","按分组"},mode,i->{
-            if(i==1)chooseDays();else browse(i==0?0:products.autoMask()>0&&products.array("groups").length()==0?2:1);
+            if(i==1)chooseDays();else browse(i==0?0:!products.grouping().isEmpty()&&products.array("groups").length()==0?2:1);
         });
         LinearLayout settings=card(WHITE);
         pad(settings,14,6,14,4);
@@ -408,7 +409,7 @@ public final class Screen {
     }
     private void search(){
         LinearLayout row=row();
-        EditText input=input(tab==1?"按名称、规格或分组查找":"产品、日期或结论");
+        EditText input=input(tab==1?"搜索名称、规格或属性":"产品、日期或结论");
         input.setText(filter);input.setTextSize(15);
         row.addView(input,flex());
         Runnable run=()->{filter=input.getText().toString().trim();historyPage=0;render();};
@@ -416,34 +417,113 @@ public final class Screen {
         input.setOnEditorActionListener((v,a,e)->{run.run();return true;});
         row.addView(smallButton("搜索",run));add(body,row,12);
     }
+    private void fieldName(String old,Collection<String> used,java.util.function.Consumer<String> accept){
+        LinearLayout form=column();pad(form,20,10,20,6);
+        EditText input=input("例如 品牌、产线、包装材质");
+        input.setText(old==null?"":old);form.addView(input);
+        add(form,label(old==null?"所有产品均可填写此属性，留空也能保存。":"改名会同步更新已有属性值和自动分组条件。",14,MUTED,false),8);
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(old==null?"新增产品属性":"修改属性名称")
+            .setView(form).setPositiveButton("确定",null).setNegativeButton("取消",null).create();
+        dlg.show();
+        dlg.getButton(-1).setOnClickListener(v->{
+            String next=input.getText().toString().trim();
+            List<String> taken=new ArrayList<>(used);taken.remove(old);
+            try{Products.checkField(next,taken);}
+            catch(IOException invalid){input.setError(invalid.getMessage());return;}
+            dlg.dismiss();accept.accept(next);
+        });
+    }
+    private void manageFields(){
+        LinearLayout p=column();pad(p,18,6,18,10);
+        ScrollView scroll=new ScrollView(activity);scroll.addView(p);
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("产品属性").setView(scroll)
+            .setNegativeButton("完成",null).create();
+        add(p,label("在产品编辑页填写各项属性，之后可用来搜索和分组。",14,MUTED,false),6);
+        add(p,smallButton("＋ 新增属性",()->fieldName(null,products.customFields(),name->{
+            if(commit(x->Products.editField(x,null,name))){dlg.dismiss();render();manageFields();}
+        })),10);
+        for(String field:products.customFields()){
+            int filled=0;
+            for(int i=0;i<products.size();i++)if(!products.value(products.at(i),field).isEmpty())filled++;
+            final int count=filled;
+            LinearLayout r=row();
+            LinearLayout desc=column();
+            desc.addView(label(field,16,INK,true));
+            desc.addView(label(count+" 项产品已填",13,MUTED,false));
+            r.addView(desc,flex());
+            r.addView(smallButton("改名",()->fieldName(field,products.customFields(),name->{
+                if(commit(x->Products.editField(x,field,name))){dlg.dismiss();render();manageFields();}
+            })));
+            TextView remove=smallButton("删除",()->confirm("删除属性「"+field+"」？",
+                "将清除 "+count+" 项产品的该属性值，并从自动分组条件中移除。此操作无法撤销。",()->{
+                    if(commit(x->Products.editField(x,field,null))){dlg.dismiss();render();manageFields();}
+                }));
+            remove.setTextColor(0xffaa2e27);r.addView(remove);
+            add(p,r,10);
+        }
+        add(p,label("内置属性",15,INK,true),18);
+        add(p,label(String.join("、",Products.BUILT_INS),14,MUTED,false),6);
+        dlg.show();
+    }
+    private void attributeInput(LinearLayout p,Map<String,EditText> inputs,String field,String value){
+        add(p,label(field,14,MUTED,true),8);
+        AutoCompleteTextView input=new AutoCompleteTextView(activity);
+        input.setSingleLine();input.setHint("填写"+field+"（选填）");input.setTextSize(16);
+        input.setText(value,false);input.setThreshold(1);
+        Set<String> options=new LinkedHashSet<>();
+        for(int i=0;i<products.size();i++){
+            String text=products.value(products.at(i),field);
+            if(!text.isEmpty())options.add(text);
+        }
+        if(!options.isEmpty()){
+            input.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_dropdown_item_1line,new ArrayList<>(options)));
+            input.setOnClickListener(v->input.showDropDown());
+        }
+        inputs.put(field,input);
+        add(p,input,0);
+    }
+    private void attributeForm(LinearLayout p,Products.Entry entry,Map<String,EditText> inputs){
+        LinearLayout header=row();
+        header.addView(label("自定义属性",15,INK,true),flex());
+        LinearLayout fields=column();
+        header.addView(smallButton("＋ 新增属性",()->fieldName(null,inputs.keySet(),name->{
+            attributeInput(fields,inputs,name,"");
+            inputs.get(name).requestFocus();
+        })));
+        add(p,header,10);add(p,fields,0);
+        for(String field:products.customFields())
+            attributeInput(fields,inputs,field,entry==null?"":products.value(entry,field));
+    }
     private void configureAuto(){
-        int[] mask={products.autoMask()==0?Products.LIFE:products.autoMask()};
-        String[] labels={"保质期天数","生效扣减天数","喷码位置","喷码格式（常规 / 无前缀双行）"};
-        boolean[] on=new boolean[labels.length];
-        for(int i=0;i<on.length;i++)on[i]=(mask[0]&(1<<i))!=0;
-        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("按哪些参数自动分组？")
-            .setMultiChoiceItems(labels,on,(d,i,checked)->{
-                if(checked)mask[0]|=1<<i;else mask[0]&=~(1<<i);
-            }).setPositiveButton("应用",null).setNegativeButton("取消",null)
-            .setNeutralButton(products.autoMask()==0?null:"关闭自动分组",(d,w)->{
-                if(commit(root->root.put("autoMask",0)))render();
+        List<String> fields=products.allFields(),selected=products.grouping();
+        boolean[] on=new boolean[fields.size()];
+        for(int i=0;i<on.length;i++)on[i]=selected.contains(fields.get(i));
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("选择自动分组属性")
+            .setMultiChoiceItems(fields.toArray(new String[0]),on,(d,i,b)->on[i]=b)
+            .setPositiveButton("应用",null).setNegativeButton("取消",null)
+            .setNeutralButton(selected.isEmpty()?null:"关闭自动分组",(d,w)->{
+                if(commit(root->Products.setGrouping(root,Collections.emptyList())))render();
             }).create();
         dlg.show();
         dlg.getButton(-1).setOnClickListener(v->{
-            if(mask[0]==0){toast("请至少选择一个参数");return;}
-            if(commit(root->root.put("autoMask",mask[0]))){dlg.dismiss();render();}
+            List<String> chosen=new ArrayList<>();
+            for(int i=0;i<on.length;i++)if(on[i])chosen.add(fields.get(i));
+            if(chosen.isEmpty()){toast("请至少选择一个属性");return;}
+            if(commit(root->Products.setGrouping(root,chosen))){dlg.dismiss();render();}
         });
     }
     private void autoGroups(){
-        int mask=products.autoMask();
-        String[] names={"保质期","扣减","位置","格式"};
-        java.util.List<String> chosen=new java.util.ArrayList<>();
-        for(int i=0;i<names.length;i++)if((mask&(1<<i))!=0)chosen.add(names[i]);
-        add(body,smallButton(mask==0?"选择分组参数":"修改参数 · "+String.join("、",chosen),this::configureAuto),12);
-        add(body,label("按勾选的参数归类启用中的产品。规则变化时自动更新，保留手动分组。",14,MUTED,false),8);
-        for(java.util.Map.Entry<String,java.util.List<Integer>> bucket:products.buckets(mask).entrySet()){
+        List<String> chosen=products.grouping();
+        pair(body,smallButton(chosen.isEmpty()?"选择分组属性":"修改分组属性",this::configureAuto),
+            smallButton("管理属性",this::manageFields));
+        add(body,label(chosen.isEmpty()?"选择一项或多项产品属性，按相同的值自动归类。":"当前条件 · "+String.join("、",chosen),14,MUTED,false),10);
+        if(!products.customFields().isEmpty()&&!chosen.isEmpty())
+            add(body,label("缺少属性值的产品标记为未填。仅展示已启用产品。",13,MUTED,false),4);
+        List<Integer> order=ProductOrder.sorted(products);
+        for(Map.Entry<String,List<Integer>> bucket:products.buckets(chosen).entrySet()){
             LinearLayout p=panel();
-            java.util.List<Integer> list=bucket.getValue();
+            List<Integer> list=bucket.getValue();
+            list.sort(Comparator.comparingInt(order::indexOf));
             java.util.Map<String,Products.Entry> rules=products.variants(list);
             p.addView(label(bucket.getKey(),17,INK,true));
             String[] titles=new String[list.size()];
@@ -474,78 +554,116 @@ public final class Screen {
         }
     }
 
+    private void productList(){
+        pair(body,smallButton("＋ 新增产品",()->editor(-1,false)),smallButton("管理属性",this::manageFields));
+        search();
+        List<Integer> visible=new ArrayList<>();
+        String query=filter.toLowerCase(Locale.ROOT);
+        for(int i:ProductOrder.sorted(products)){
+            Products.Entry item=products.at(i);
+            JSONObject group=products.group(item.group);
+            String searchable=item.name+" "+products.details(item)+" "+item.row.optString("location")+" "+item.period
+                +" "+(group==null?"":group.optString("name"));
+            if(searchable.toLowerCase(Locale.ROOT).contains(query))visible.add(i);
+        }
+        add(body,label(visible.isEmpty()?"暂无匹配项":visible.size()+" 项产品  ·  名称首字母 A–Z",13,MUTED,false),12);
+        if(visible.isEmpty())return;
+        LinearLayout p=panel();pad(p,12,2,10,2);
+        for(int i:visible){
+            Products.Entry item=products.at(i);
+            if(p.getChildCount()!=0)divider(p);
+            LinearLayout r=row(),desc=column();pad(desc,1,12,5,12);
+            boolean active=!item.row.optBoolean("disabled");
+            desc.addView(label((!active?"已停用 · ":i==products.selectedIndex()?"✓ ":"")+item.name,16,active?INK:MUTED,true));
+            add(desc,label(item.rule(),13,MUTED,false),4);
+            String details=products.details(item);
+            if(!details.isEmpty()){
+                TextView summary=label(details,13,MUTED,false);
+                summary.setMaxLines(2);summary.setEllipsize(TextUtils.TruncateAt.END);
+                add(desc,summary,4);
+            }
+            if(active)clickable(desc,10,WHITE,()->select(i));
+            r.addView(desc,flex());r.addView(smallButton("编辑",()->editor(i,false)));
+            add(p,r,0);
+        }
+    }
     private void catalog(){
         if(products.loadFailed()){add(body,label("档案读取失败，原文件已保留。请在设置中恢复备份。",16,INK,true),18);return;}
         segments(new String[]{"产品列表","我的分组","自动分组"},catalogTab,this::browse);
+        if(catalogTab==0){productList();return;}
         if(catalogTab==2){autoGroups();return;}
-        boolean showGroups=catalogTab==1;
-        add(body,smallButton(showGroups?"＋ 新增分组":"＋ 新增产品",()->editor(-1,showGroups)),10);
-        if(!showGroups)search();
-        else add(body,label("选择分组按组内保质期和扣减核验。产品单独设置的扣减仅在按产品核验时生效。",14,MUTED,false),10);
-        int count=0;
-        for(int g=-1;g<products.array("groups").length();g++){
+        add(body,smallButton("＋ 新增分组",()->editor(-1,true)),10);
+        add(body,label("选择分组按组内保质期和扣减核验。产品单独设置的扣减仅在按产品核验时生效。",14,MUTED,false),10);
+        if(products.array("groups").length()==0)add(body,label("暂无分组，可新增分组或使用自动分组",16,MUTED,false),14);
+        for(int g=0;g<products.array("groups").length();g++){
             JSONObject group=products.group(g);
-            String name=group==null?"独立产品":group.optString("name");
+            String name=group.optString("name");
             final int id=g;
-            if(showGroups){
-                if(g<0)continue;
-                LinearLayout p=panel();
-                int n=group.optInt("days"),c=group.optInt("cut",-1),members=0;
-                for(int j=0;j<products.size();j++)if(products.at(j).group==id)members++;
-                LinearLayout top=row(),info=column();
-                info.addView(label((id==products.selectedGroup()?"✓ ":"")+name,17,TEAL,true));
-                add(info,label((n==0?"不折算天数":n+" 天 · 扣 "+(c<0?products.defaultCut():c)+" 天")+" · "+members+" 项",13,MUTED,false),5);
-                top.addView(info,flex());
-                if(n>0){
-                    clickable(p,16,WHITE,()->chooseGroup(id));
-                    top.addView(smallButton("选用",()->chooseGroup(id)));
-                }
-                p.addView(top);
-                LinearLayout tools=row();
-                tools.addView(segment("编辑",false,()->editor(id,true)),flex());
-                tools.addView(segment("选成员",false,()->move(id)),flex());
-                tools.addView(segment("解散",false,()->removeGroup(id)),flex());
-                add(p,tools,10);
-                count++;continue;
+            LinearLayout p=panel();
+            int n=group.optInt("days"),c=group.optInt("cut",-1),members=0;
+            for(int j=0;j<products.size();j++)if(products.at(j).group==id)members++;
+            LinearLayout top=row(),info=column();
+            info.addView(label((id==products.selectedGroup()?"✓ ":"")+name,17,TEAL,true));
+            add(info,label((n==0?"不折算天数":n+" 天 · 扣 "+(c<0?products.defaultCut():c)+" 天")+" · "+members+" 项",13,MUTED,false),5);
+            top.addView(info,flex());
+            if(n>0){
+                clickable(p,16,WHITE,()->chooseGroup(id));
+                top.addView(smallButton("选用",()->chooseGroup(id)));
             }
-            LinearLayout p=null;
-            for(int i=0;i<products.size();i++){
-                final int index=i;
-                Products.Entry item=products.at(i);
-                if(item.group!=g||!(item.name+name).toLowerCase().contains(filter.toLowerCase()))continue;
-                if(p==null){
-                    add(body,label(name,14,MUTED,true),18);p=panel();pad(p,12,2,10,2);
-                }else divider(p);
-                LinearLayout r=row(),desc=column();pad(desc,1,12,5,12);
-                boolean active=!item.row.optBoolean("disabled");
-                desc.addView(label((!active?"已停用 · ":i==products.selectedIndex()?"✓ ":"")+item.name,16,active?INK:MUTED,true));
-                add(desc,label(item.rule(),13,MUTED,false),4);
-                if(active)clickable(desc,10,WHITE,()->select(index));
-                r.addView(desc,flex());r.addView(smallButton("编辑",()->editor(index,false)));
-                add(p,r,0);count++;
-            }
+            p.addView(top);
+            LinearLayout tools=row();
+            tools.addView(segment("编辑",false,()->editor(id,true)),flex());
+            tools.addView(segment("选成员",false,()->move(id)),flex());
+            tools.addView(segment("解散",false,()->removeGroup(id)),flex());
+            add(p,tools,10);
         }
-        if(count==0)add(body,label(showGroups?"暂无分组，可新增分组或使用自动分组":"暂无匹配项",16,MUTED,false),14);
     }
 
+    private void markByField(AlertDialog members,List<Integer> ids,boolean[] marked){
+        List<String> fields=products.allFields();
+        new AlertDialog.Builder(activity).setTitle("按属性追加勾选")
+            .setItems(fields.toArray(new String[0]),(d,position)->{
+                String field=fields.get(position);
+                Map<String,List<Integer>> choices=new LinkedHashMap<>();
+                for(int j=0;j<ids.size();j++){
+                    String value=products.value(products.at(ids.get(j)),field);
+                    if(!value.isEmpty())choices.computeIfAbsent(value,k->new ArrayList<>()).add(j);
+                }
+                if(choices.isEmpty()){toast("尚未填写此属性");return;}
+                List<String> values=new ArrayList<>(choices.keySet());
+                String[] labels=new String[values.size()];
+                for(int j=0;j<labels.length;j++)labels[j]=values.get(j)+"  ·  "+choices.get(values.get(j)).size()+" 项";
+                boolean[] checked=new boolean[labels.length];
+                new AlertDialog.Builder(activity).setTitle("选择"+field)
+                    .setMultiChoiceItems(labels,checked,(a,i,b)->checked[i]=b)
+                    .setNegativeButton("取消",null).setPositiveButton("追加勾选",(a,w)->{
+                        for(int k=0;k<checked.length;k++)if(checked[k])
+                            for(int j:choices.get(values.get(k))){
+                                marked[ids.get(j)]=true;
+                                members.getListView().setItemChecked(j,true);
+                            }
+                    }).show();
+            }).setNegativeButton("取消",null).show();
+    }
     private void move(int group){
         if(products.group(group).optInt("days")==0){toast("年、月档案保留原期限");return;}
         boolean[] marked=new boolean[products.size()];
         java.util.List<Integer> ids=new java.util.ArrayList<>();
         java.util.List<String> names=new java.util.ArrayList<>();
-        for(int i=0;i<marked.length;i++){
+        for(int i:ProductOrder.sorted(products)){
             Products.Entry e=products.at(i);
             if(e.days==0)continue;
             marked[i]=e.group==group;
             ids.add(i);
-            names.add(e.name+"\n"+e.rule());
+            String details=products.details(e);
+            names.add(e.name+"\n"+e.rule()+(details.isEmpty()?"":"\n"+details));
         }
         if(ids.isEmpty()){toast("请先添加按天设置的产品");return;}
         boolean[] initial=new boolean[ids.size()];
         for(int i=0;i<initial.length;i++)initial[i]=marked[ids.get(i)];
-        new AlertDialog.Builder(activity).setTitle("选择成员 · "+products.group(group).optString("name"))
+        AlertDialog members=new AlertDialog.Builder(activity).setTitle("选择成员 · "+products.group(group).optString("name"))
             .setMultiChoiceItems(names.toArray(new String[0]),initial,(d,i,b)->marked[ids.get(i)]=b)
-            .setNegativeButton("取消",null).setPositiveButton("下一步",(d,w)->{
+            .setNeutralButton("按属性勾选",null).setNegativeButton("取消",null).setPositiveButton("下一步",(d,w)->{
                 StringBuilder changes=new StringBuilder();
                 for(int i:ids){
                     Products.Entry e=products.at(i);
@@ -557,6 +675,7 @@ public final class Screen {
                     if(commit(root->products.updateMembers(root,group,marked))){resetProof();render();}
                 });
             }).show();
+        members.getButton(-3).setOnClickListener(v->markByField(members,ids,marked));
     }
     private void removeGroup(int id){
         confirm("解散分组？","保留产品，并将本组当前生效的规则转为各产品的独立规则。",()->{
@@ -616,6 +735,8 @@ public final class Screen {
             name.setText(row.optString("name"));p.addView(name);spec.setText(row.optString("spec"));
             EditText location=input("喷码位置（选填）");
             if(!group){p.addView(spec);location.setText(row.optString("location"));p.addView(location);}
+            Map<String,EditText> inputs=new LinkedHashMap<>();
+            if(!group)attributeForm(p,slot<0?null:products.at(slot),inputs);
             String[] groups=new String[products.array("groups").length()+1];groups[0]="独立设置";
             for(int i=1;i<groups.length;i++)groups[i]=products.group(i-1).optString("name");
             Spinner groupChoice=group?null:spinner(p,"规则分组",groups,row.optInt("group",-1)+1);
@@ -651,8 +772,8 @@ public final class Screen {
             };
             amount.setOnClickListener(v->wheel("扣减天数",cut[0],false,n->{cut[0]=n;update.run();}));
             custom.setOnCheckedChangeListener((v,on)->update.run());update.run();p.addView(amount,MATCH_PARENT,WRAP_CONTENT);
-            Spinner scope=group?null:spinner(p,"日期标示方式",new String[]{"生产日＋到期日","保质期＋到期日（已确认 ≥6 个月）","保质期＋到期日（已确认 ≤20 cm²）","适用条件待确认"},row.optInt("scope"));
-            Spinner start=group?null:spinner(p,"实物同时标天数时的起算方式",new String[]{"待确认","生产当天为第 1 天","生产次日为第 1 天"},row.optInt("start"));
+            Spinner scope=group?null:spinner(p,"日期标示方式",Products.SCOPES,row.optInt("scope"));
+            Spinner start=group?null:spinner(p,"实物同时标天数时的起算方式",Products.STARTS,row.optInt("start"));
             CheckBox plain=group?null:check(p,"无前缀，首行生产日、次行到期日",row.optBoolean("plain"));
             CheckBox disabled=group?null:check(p,"停用产品",row.optBoolean("disabled"));
 
@@ -678,6 +799,10 @@ public final class Screen {
                         JSONArray list=root.getJSONArray(type);int pos=slot<0?list.length():slot;
                         row.put("name",name.getText().toString().trim()).put("days",days[0]).put("cut",custom.isChecked()?cut[0]:-1);
                         if(!group){
+                            Map<String,String> values=new LinkedHashMap<>();
+                            for(Map.Entry<String,EditText> field:inputs.entrySet())
+                                values.put(field.getKey(),field.getValue().getText().toString());
+                            Products.saveValues(root,row,values);
                             row.put("location",location.getText().toString().trim()).put("spec",spec.getText().toString().trim()).put("group",g).put("start",start.getSelectedItemPosition())
                                 .put("scope",scope.getSelectedItemPosition()).put("plain",plain.isChecked()).put("disabled",disabled.isChecked());
                             if(use)Products.productRule(root,pos);
