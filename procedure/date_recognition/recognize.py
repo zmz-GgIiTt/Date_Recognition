@@ -12,8 +12,10 @@ from .rules import parse_code_date
 
 def parse_line(raw):
     text = re.sub(r"\s+", "", raw).upper().replace("：", ":")
-    match = re.fullmatch(r"(PD|BB):([0-9]{8})", text)
-    return match.groups() if match else None
+    match = re.fullmatch(r"(PD|BB|P|E):([0-9]{8})", text)
+    if not match:
+        return None
+    return {"P": "PD", "E": "BB"}.get(match[1], match[1]), match[2]
 
 
 def parse_side(raw):
@@ -74,7 +76,9 @@ def select_fields(candidates):
         fields[item.name] = item
     if len(fields) < 2:
         return fields, "MISSING_FIELD"
-    if not compatible(fields["PD"], fields["BB"]):
+    prefixes = tuple(re.sub(r"\s+", "", fields[k].raw).upper().replace("：", ":").split(":")[0]
+                     for k in ("PD", "BB"))
+    if prefixes not in (("PD", "BB"), ("P", "E")) or not compatible(fields["PD"], fields["BB"]):
         return {}, "AMBIGUOUS"
     return fields, "STABLE"
 
@@ -104,7 +108,7 @@ def select_side(candidates):
     return {"PD": pd, "BB": bb}, "STABLE"
 
 
-def read_pass(engine, image, clockwise, size):
+def read_pass(engine, image, clockwise, size, expand=False):
     view = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE) if clockwise else image
     regions = []
     detected = engine.detect(view, size) if size else ink_regions(view)
@@ -124,6 +128,14 @@ def read_pass(engine, image, clockwise, size):
         enhanced = contrast(crop)
         # Both directions on one crop are alternatives, not independent votes.
         variants = [crop, enhanced, crop[::-1, ::-1], enhanced[::-1, ::-1]]
+        if expand:
+            # Recover edge strokes clipped by low-contrast detection.
+            c = region.corners.copy()
+            delta = (c[1] - c[0]) * .06
+            c[[0, 3]] -= delta
+            c[[1, 2]] += delta
+            wide = type(region)(c, region.score).crop(view)
+            variants += [wide, wide[::-1, ::-1]]
         matches = {}
         for i, (text, score, scores) in enumerate(engine.read_lines(variants)):
             parsed = parse_line(text)
@@ -143,7 +155,7 @@ def read_pass(engine, image, clockwise, size):
             corners = region.corners.copy()
             if clockwise:
                 corners = np.column_stack((corners[:, 1], image.shape[0] - 1 - corners[:, 0]))
-            if i >= 2:
+            if i in (2, 3, 5):
                 corners = np.roll(corners, 2, axis=0)
             key = parsed or side_line
             if key not in matches or score > matches[key].confidence:
@@ -176,4 +188,30 @@ def recognize(engine, image):
             # Never assemble a complete pair from different detections.
             if len(found) > len(best) or (not best and state == "LOW_CONFIDENCE"):
                 best, reason = found, state
+    if not best and reason == "MISSING_FIELD":
+        # Remove slowly varying illumination before detection to separate tiny lines.
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        high = cv2.addWeighted(gray, 3, cv2.GaussianBlur(gray, (0, 0), 3), -3, 175)
+        view = cv2.cvtColor(high, cv2.COLOR_GRAY2BGR)
+        for rotated in (True, False):
+            src = cv2.rotate(view, cv2.ROTATE_90_COUNTERCLOCKWISE) if rotated else view
+            fields, status = read_pass(engine, src, False, 736)
+            if rotated:
+                for f in fields.values():
+                    f.corners = np.column_stack((image.shape[1]-1-f.corners[:, 1], f.corners[:, 0]))
+            if status in ("STABLE", "CONFLICT", "AMBIGUOUS"):
+                return fields, status
+        # Suppress fine surface texture. Only accept matching full pairs at two scales.
+        smooth = cv2.GaussianBlur(image[:, :, 2], (0, 0), 1.4)
+        flat = cv2.cvtColor(cv2.equalizeHist(smooth), cv2.COLOR_GRAY2BGR)
+        for turn in (False, True):
+            first, status = read_pass(engine, flat, turn, 512, True)
+            if status in ("AMBIGUOUS", "CONFLICT"):
+                return {}, status
+            if status != "STABLE":
+                continue
+            second, status = read_pass(engine, flat, turn, 672, True)
+            if status != "STABLE" or any(first[k].digits != second[k].digits for k in first):
+                return {}, "CONFLICT"
+            return first, "STABLE"
     return best, reason

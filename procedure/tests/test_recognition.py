@@ -31,6 +31,8 @@ class FieldTests(unittest.TestCase):
             self.assertEqual(select_side([pd, bb])[1], "AMBIGUOUS")
 
     def test_strict_reading(self):
+        self.assertEqual(parse_line("P:20261222"), ("PD", "20261222"))
+        self.assertEqual(parse_line("E：20270204"), ("BB", "20270204"))
         self.assertEqual(parse_line(" pd ： 2026 1221 "), ("PD", "20261221"))
         self.assertEqual(parse_line("BB:20270229"), ("BB", "20270229"))
         for bad in ("PD:2O261221", "BB:2026122", "BD:20260101", "BB20260101",
@@ -42,6 +44,8 @@ class FieldTests(unittest.TestCase):
         pd = Field("PD", "20261221", "PD:20261221", 1, box)
         bb = Field("BB", "20270123", "BB:20270123", 1, box + [0, 35])
         self.assertEqual(select_fields([pd, bb])[1], "STABLE")
+        short = Field("BB", "20270123", "E:20270123", 1, bb.corners)
+        self.assertEqual(select_fields([pd, short])[1], "AMBIGUOUS")
         self.assertEqual(select_fields([pd, pd, bb])[1], "AMBIGUOUS")
         bb.corners += [0, 200]
         self.assertEqual(select_fields([pd, bb])[1], "AMBIGUOUS")

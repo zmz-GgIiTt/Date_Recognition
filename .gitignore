@@ -17,3 +17,17 @@
 *.heic
 *.mp4
 *.mov
+/.build/
+*.jks
+*.keystore
+*.apk
+*.idsig
+*.onnx
+*.onnx.data
+第一版/android/assets/
+procedure/android/assets/
+/.signing/
+*.p12
+*.pass
+*.xlsx
+procedure/android/release/

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.datecheck.regression">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:label="DateCheck Test"/>
+    <instrumentation android:name="cn.datecheck.app.DeviceTest" android:targetPackage="cn.datecheck.app" />
+</manifest>
