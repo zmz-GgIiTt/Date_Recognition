@@ -7,7 +7,8 @@ import android.graphics.Bitmap;
 import java.io.ByteArrayOutputStream;
 
 final class History extends SQLiteOpenHelper {
-    History(Context c){super(c,"checks.db",null,1);}
+    History(Context c){this(c,"checks.db");}
+    History(Context c,String name){super(c,name,null,1);}
     public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE checks (id INTEGER PRIMARY KEY, stamp TEXT, product TEXT, state TEXT, detail TEXT, photo BLOB)");
     }
@@ -27,9 +28,35 @@ final class History extends SQLiteOpenHelper {
         }
         getWritableDatabase().insertOrThrow("checks",null,v);
     }
-    Cursor rows(String q,int page){
+    static final String[] STATES={"","异常","待复核","核验通过"};
+    static final int PAGE_SIZE=30;
+    private static final String SEARCH="(instr(lower(product||' '||stamp||' '||state),lower(?))>0 OR "+
+        "(?<>'' AND instr(replace(detail,'-',''),?)>0))";
+    private static String[] terms(String q){
+        String date=q.matches("[0-9]{2,4}(-?[0-9]{2}){0,2}")?q.replace("-",""):"";
+        return new String[]{q,date,date};
+    }
+    int[] counts(String q){
+        int[] result=new int[STATES.length];
+        try(Cursor c=getReadableDatabase().query("checks",new String[]{"state","count(*)"},SEARCH,
+                terms(q),"state",null,null)){
+            while(c.moveToNext()){
+                result[0]+=c.getInt(1);
+                for(int i=1;i<STATES.length;i++)if(STATES[i].equals(c.getString(0)))result[i]=c.getInt(1);
+            }
+        }
+        return result;
+    }
+    Cursor rows(String q,int page){return rows(q,page,0);}
+    Cursor rows(String q,int page,int status){
+        String[] args=terms(q);
+        String where=SEARCH;
+        if(status>0){
+            where+=" AND state=?";
+            args=new String[]{args[0],args[1],args[2],STATES[status]};
+        }
         return getReadableDatabase().query("checks",new String[]{"id","stamp","product","state","detail"},
-                "instr(product||stamp||state,?)>0",new String[]{q},null,null,"id DESC",(page*30)+",31");
+                where,args,null,null,"id DESC",(page*PAGE_SIZE)+","+PAGE_SIZE);
     }
     Bitmap photo(long id){
         try(Cursor c=getReadableDatabase().rawQuery("SELECT photo FROM checks WHERE id=?",new String[]{String.valueOf(id)})){

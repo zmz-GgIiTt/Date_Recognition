@@ -15,6 +15,24 @@ public final class DeviceTest extends Instrumentation {
     private byte[] read(AssetManager a,String file)throws IOException{
         return MainActivity.bytes(a.open(file),16000000);
     }
+    private void historyTest()throws Exception{
+        // Use a separate in-memory database. Never alter existing checks.
+        try(History h=new History(getTargetContext(),null)){
+            String detail=new CheckRecord("30 天","20261226","00:40","20270129","2027-01-24",
+                null,"顺序正常","晚 5 天","","备注").encode();
+            for(int i=0;i<31;i++)h.save("Sample"+i,i==0?"待复核":"异常",detail,null);
+            if(h.counts("sample")[0]!=31||h.counts("2027-01-29")[1]!=30||
+                h.counts("20261226")[2]!=1||h.counts("不匹配")[0]!=0)throw new AssertionError("search");
+            try(android.database.Cursor first=h.rows("",0);android.database.Cursor last=h.rows("",1);
+                android.database.Cursor review=h.rows("sample",0,2)){
+                if(first.getCount()!=30||last.getCount()!=1||!last.moveToFirst()||review.getCount()!=1)
+                    throw new AssertionError("paging");
+                if(!CheckRecord.read(last.getString(4)).summary("异常").equals("晚 5 天"))throw new AssertionError("details");
+                h.remove(last.getLong(0));
+            }
+            if(h.counts("")[0]!=30||h.counts("")[2]!=0)throw new AssertionError("delete");
+        }
+    }
     public void onStart(){
         Bundle result=new Bundle();
         StringBuilder log=new StringBuilder();
@@ -43,7 +61,10 @@ public final class DeviceTest extends Instrumentation {
             log.append(" autoMask=").append(p.autoMask()).append(" manualGroup=").append(p.selectedGroup());
             try(History h=new History(getTargetContext());android.database.Cursor c=h.rows("",0)){
                 log.append(" records=").append(c.getCount()).append("\n");
+                while(c.moveToNext())if(CheckRecord.read(c.getString(4))==null)throw new AssertionError("unparsed history");
             }
+            historyTest();
+            log.append("history tests passed\n");
             String[] labels=new String(read(test,"truth.txt"),StandardCharsets.UTF_8).trim().split(" ");
             try(DateOcr ocr=new DateOcr(read(a,"det.onnx"),read(a,"rec.onnx"),a.open("chars.txt"))){
                 for(int i=1;i<=labels.length;i++){

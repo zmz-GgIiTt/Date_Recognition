@@ -128,7 +128,7 @@ public final class Screen {
         }
         LinearLayout title = row();
         title.addView(new Artwork(activity, Artwork.Kind.MARK, TEAL), dp(32), dp(32));
-        TextView heading = label(tab==0?"日期核验":tabs[tab], 23, INK, true);
+        TextView heading = label(tab==0?"日期核验":tab==2?"核验记录":tabs[tab], 23, INK, true);
         pad(heading, 10, 0, 0, 0);
         title.addView(heading, flex());
         title.addView(badge("本机识别", MINT, TEAL));
@@ -257,13 +257,11 @@ public final class Screen {
         add(result,label("只核对已检查项 · "+(checks.isEmpty()?"其他包装项目未核验":checks),13,MUTED,false),4);
         if(markedDays>0)add(result,label("实物保质期 "+markedDays+" 天  ·  "+(start==0?"起算待确认":start==1?"当日起算":"次日起算"),14,MUTED,false),8);
         add(result,smallButton("包装人工复核",()->review(product)),10);
-        String detail=(product==null?"未选核验规则":product.rule())+"\n生产日 "+(pd==null?"未读到":pd)+(clock==null?"":" "+clock)
-            +"\n实印到期日 "+(bb==null?"未读到":bb)+"\n应印到期日 "+(v.expected==null?"—":v.expected)
-            +"\n日期标示　"+v.label+"\n企业喷码　"+v.print+"\n工单　"+(orderPd==null?"未核对":orderPd)
-            +"\n实物天数　"+(markedDays==0?"未填":markedDays)+"\n包装复核　"+(checks.isEmpty()?"无备注":checks);
         if(!saved){
             try{
-                history.save(product==null?"未选核验规则":product.name,v.state,detail,products.option("photo")?photo:null);
+                CheckRecord record=new CheckRecord(product==null?"未选核验规则":product.rule(),pd,clock,bb,
+                    v.expected,orderPd,v.label,v.print,markedDays==0?"":markedDays+" 天",checks);
+                history.save(product==null?"未选核验规则":product.name,v.state,record.encode(),products.option("photo")?photo:null);
                 saved=true;
                 if(products.option("vibrate"))body.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
                 if(products.option("sound"))body.playSoundEffect(android.view.SoundEffectConstants.CLICK);
@@ -317,7 +315,7 @@ public final class Screen {
 
     private final History history;
     private final LinearLayout nav;
-    private int tab,catalogTab,markedDays,historyPage;
+    private int tab,catalogTab,markedDays,historyPage,historyState;
     private boolean verified,missing,saved,needsTemplate;
     private String clock,filter="",checks="";
     private final String[] tabs={"核验","产品","记录","设置"};
@@ -329,7 +327,7 @@ public final class Screen {
     }
     void restored(){clear();orderPd=null;go(0);}
     private void go(int i){
-        tab=i;filter="";historyPage=0;
+        tab=i;filter="";historyPage=0;historyState=0;
         render();
     }
     private void resetProof(){verified=missing=saved=false;markedDays=0;checks="";}
@@ -1029,29 +1027,161 @@ public final class Screen {
             "    ·    GB 7718—2025\n离线识别  /  PP-OCRv5  /  ONNX Runtime",13,MUTED,false),18);}catch(Exception ignored){}
     }
 
+    private static final int BAD=0xffac3426,WARN=0xff935000;
+    private int statusColor(String s){return "异常".equals(s)?BAD:"核验通过".equals(s)?TEAL:WARN;}
+    private int statusFill(String s){return "异常".equals(s)?0xffffebe8:"核验通过".equals(s)?MINT:0xfffff1d9;}
+    private LinearLayout.LayoutParams weight(float w){return new LinearLayout.LayoutParams(0,WRAP_CONTENT,w);}
+    private TextView compact(String text,int size,int color,boolean bold,int gravity){
+        TextView t=label(text,size,color,bold);
+        t.setGravity(gravity);
+        t.setMaxLines(1);
+        t.setAutoSizeTextTypeUniformWithConfiguration(10,size,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        return t;
+    }
+    private void historyFilters(int[] counts){
+        String[] labels={"全部","异常","待复核","通过"};
+        LinearLayout line=row();
+        for(int i=0;i<labels.length;i++){
+            final int key=i;
+            boolean active=historyState==i;
+            int ink=i==0?TEAL:statusColor(History.STATES[i]);
+            LinearLayout box=column();
+            box.setGravity(Gravity.CENTER);
+            box.addView(compact(String.valueOf(counts[i]),18,active?WHITE:ink,true,Gravity.CENTER),MATCH_PARENT,dp(24));
+            box.addView(compact(labels[i],12,active?WHITE:MUTED,true,Gravity.CENTER),MATCH_PARENT,dp(18));
+            pad(box,3,6,3,6);
+            clickable(box,12,active?ink:WHITE,()->{historyState=key;historyPage=0;render();});
+            box.setSelected(active);
+            box.setContentDescription(labels[i]+" "+counts[i]+" 条");
+            LinearLayout.LayoutParams lp=flex();if(i>0)lp.setMarginStart(dp(6));line.addView(box,lp);
+        }
+        add(body,line,12);
+    }
+    private void historyColumns(LinearLayout into,View left,View middle,View right){
+        into.addView(left,weight(39));into.addView(middle,weight(39));into.addView(right,weight(22));
+    }
+    private void historyDate(LinearLayout into,String title,String date,boolean highlight){
+        LinearLayout line=row();
+        TextView key=label(title,12,MUTED,false);
+        pad(key,0,0,4,0);line.addView(key);
+        line.addView(compact(date.isEmpty()?"—":date,13,highlight?BAD:INK,highlight,Gravity.START|Gravity.CENTER_VERTICAL),
+            new LinearLayout.LayoutParams(0,dp(21),1));
+        into.addView(line,MATCH_PARENT,WRAP_CONTENT);
+    }
+    private void historyRow(LinearLayout table,long id,String stamp,String name,String state,String raw){
+        CheckRecord item=CheckRecord.read(raw);
+        LinearLayout line=row(),info=column(),dates=column(),result=column();
+        pad(line,9,10,7,10);
+        pad(info,0,0,7,0);
+        TextView product=label(name,15,INK,true);product.setMaxLines(2);product.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(product);
+        String when=stamp.length()>=16?stamp.substring(0,16):stamp;
+        add(info,compact(when,12,MUTED,false,Gravity.START),5);
+        if(item!=null){
+            historyDate(dates,"生产",item.production,false);
+            historyDate(dates,"实印",item.expiry,CheckRecord.different(CheckRecord.delta(item.expiry,item.expected)));
+            historyDate(dates,"应印",item.expected,false);
+        }else dates.addView(label("查看原记录",13,MUTED,false));
+        result.setGravity(Gravity.CENTER);
+        int ink=statusColor(state);
+        TextView mark=compact("核验通过".equals(state)?"通过":state,14,ink,true,Gravity.CENTER);
+        mark.setBackground(shape(statusFill(state),8));pad(mark,3,3,3,3);
+        result.addView(mark,MATCH_PARENT,dp(29));
+        if(item!=null){
+            TextView reason=compact(item.summary(state),12,ink,false,Gravity.CENTER);
+            add(result,reason,4);
+        }
+        historyColumns(line,info,dates,result);
+        clickable(line,8,WHITE,()->recordDialog(id,stamp,name,state,item,raw));
+        table.addView(line,MATCH_PARENT,WRAP_CONTENT);
+    }
+    private void compareRow(LinearLayout parent,String key,String a,String b,boolean header,boolean delta){
+        LinearLayout line=row();line.setMinimumHeight(dp(38));
+        if(header)line.setBackgroundColor(MINT);
+        pad(line,6,5,6,5);
+        line.addView(compact(key,13,header?TEAL:MUTED,true,Gravity.START),weight(22));
+        for(String value:new String[]{a,b}){
+            int ink=header?TEAL:delta?(CheckRecord.different(value)?BAD:"一致".equals(value)?TEAL:MUTED):INK;
+            line.addView(compact(value.isEmpty()?"—":value,14,ink,header||delta,Gravity.CENTER),weight(39));
+        }
+        add(parent,line,0);
+    }
+    private void fact(LinearLayout parent,String title,String text){
+        if(text==null||text.isEmpty())return;
+        LinearLayout line=row();line.setGravity(Gravity.TOP);pad(line,6,9,6,9);
+        line.addView(label(title,14,MUTED,false),weight(30));
+        line.addView(label(text,14,INK,false),weight(70));
+        divider(parent);add(parent,line,0);
+    }
+    private void recordDialog(long id,String stamp,String name,String state,CheckRecord rec,String raw){
+        LinearLayout view=column();pad(view,16,10,16,8);
+        LinearLayout top=row();
+        top.addView(label(name,18,INK,true),flex());
+        top.addView(badge(state,statusFill(state),statusColor(state)));
+        view.addView(top);
+        add(view,label("核验时间  "+stamp,13,MUTED,false),4);
+        if(rec==null)add(view,label(raw==null?"无明细":raw,15,INK,false),14);
+        else{
+            LinearLayout comparison=column();add(view,comparison,14);
+            compareRow(comparison,"项目","生产日期","到期日",true,false);
+            compareRow(comparison,"实印",rec.production,rec.expiry,false,false);
+            divider(comparison);
+            compareRow(comparison,"对照",rec.order.isEmpty()?"未填工单":rec.order,rec.expected,false,false);
+            divider(comparison);
+            compareRow(comparison,"偏差",CheckRecord.delta(rec.production,rec.order),CheckRecord.delta(rec.expiry,rec.expected),false,true);
+            fact(view,"核验规则",rec.rule);
+            fact(view,"生产时间",rec.time);
+            fact(view,"日期标示",rec.label.equals("日期齐全，日历及先后顺序正常")?"日期齐全，顺序正常":rec.label);
+            fact(view,"企业喷码",rec.print);
+            fact(view,"实物期限",rec.period);
+            fact(view,"复核备注",rec.notes);
+        }
+        Bitmap pic=history.photo(id);
+        if(pic!=null){
+            ImageView image=new ImageView(activity);image.setImageBitmap(pic);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            view.addView(image,MATCH_PARENT,dp(160));
+        }
+        ScrollView sc=new ScrollView(activity);sc.addView(view);
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("核验明细").setView(sc).setPositiveButton("关闭",null)
+            .setNeutralButton("删除记录",(d,w)->confirm("删除此记录？","产品档案和其他记录不受影响。",()->{
+                try{history.remove(id);render();}catch(Exception ex){toast("删除失败，请重试");}
+            })).show();
+        dlg.getButton(-3).setTextColor(BAD);
+    }
     private void records(){
-        search();int count=0;
-        try(android.database.Cursor c=history.rows(filter,historyPage)){
-            while(c.moveToNext()){
-                if(++count==31)break;
-                long id=c.getLong(0);
-                String when=c.getString(1),name=c.getString(2),state=c.getString(3),detail=c.getString(4);
-                LinearLayout p=panel();p.addView(label(when+"    ·    "+state,14,"异常".equals(state)?0xffac3426:TEAL,true));
-                add(p,label(name+"   ›",16,INK,true),5);
-                clickable(p,16,WHITE,()->{
-                    LinearLayout detailView=column();pad(detailView,20,12,20,12);
-                    detailView.addView(label(when+"\n"+name+"\n"+detail,16,INK,false));
-                    Bitmap pic=history.photo(id);
-                    if(pic!=null){ImageView image=new ImageView(activity);image.setImageBitmap(pic);detailView.addView(image,MATCH_PARENT,dp(200));}
-                    ScrollView sc=new ScrollView(activity);sc.addView(detailView);
-                    new AlertDialog.Builder(activity).setTitle(state).setView(sc).setPositiveButton("关闭",null)
-                        .setNeutralButton("删除",(d,w)->confirm("删除此记录？","不会删除产品档案",()->{history.remove(id);render();})).show();
-                });
+        search();
+        try{
+            int[] counts=history.counts(filter);
+            historyFilters(counts);
+            int total=counts[historyState],pages=(total+History.PAGE_SIZE-1)/History.PAGE_SIZE;
+            if(total==0){
+                add(body,label(filter.isEmpty()&&historyState==0?"暂无核验记录":"没有符合条件的记录",16,MUTED,false),24);return;
             }
-        }catch(Exception e){toast("记录读取失败");}
-        if(count==0)add(body,label("暂无匹配的核验记录",16,MUTED,false),28);
-        if(historyPage>0)add(body,smallButton("上一页",()->{historyPage--;render();}),10);
-        if(count>30)add(body,smallButton("下一页",()->{historyPage++;render();}),10);
+            historyPage=Math.min(historyPage,pages-1);
+            LinearLayout table=card(WHITE);table.setClipToOutline(true);
+            LinearLayout header=row();header.setBackgroundColor(0xffdfede9);pad(header,9,10,7,10);
+            historyColumns(header,compact("产品 / 核验时间",13,TEAL,true,Gravity.START),
+                compact("日期对照",13,TEAL,true,Gravity.START),compact("结论",13,TEAL,true,Gravity.CENTER));
+            table.addView(header,MATCH_PARENT,WRAP_CONTENT);
+            try(android.database.Cursor c=history.rows(filter,historyPage,historyState)){
+                while(c.moveToNext()){
+                    if(c.getPosition()>0)divider(table);
+                    historyRow(table,c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4));
+                }
+            }
+            add(body,table,12);
+            if(pages>1){
+                LinearLayout pager=row();
+                TextView prev=smallButton("上一页",()->{historyPage--;render();});
+                TextView next=smallButton("下一页",()->{historyPage++;render();});
+                prev.setEnabled(historyPage>0);next.setEnabled(historyPage+1<pages);
+                if(!prev.isEnabled())prev.setAlpha(.4f);
+                if(!next.isEnabled())next.setAlpha(.4f);
+                pager.addView(prev);pager.addView(compact((historyPage+1)+" / "+pages,14,MUTED,false,Gravity.CENTER),flex());
+                pager.addView(next);add(body,pager,10);
+            }
+        }catch(Exception e){android.util.Log.e("DateCheck","History query failed",e);toast("记录读取失败");}
     }
     private void review(Products.Entry item){
         LinearLayout p=column();pad(p,20,10,20,8);
