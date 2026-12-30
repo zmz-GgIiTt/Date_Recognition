@@ -1,4 +1,4 @@
-param([string]$Jdk="D:\pycharm\PyCharm 2026.1.4\jbr",[string]$GoldSample)
+param([string]$Jdk="D:\pycharm\PyCharm 2026.1.4\jbr",[string]$GoldSample,[string[]]$ExtraSamples=@())
 $ErrorActionPreference="Stop"
 function Check-Exit {if($LASTEXITCODE){throw "Test build failed $LASTEXITCODE"}}
 $base=(Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -16,6 +16,9 @@ if($times.Split(" ").Length -ne 23){throw "Missing times"}
 Set-Content "$w\assets\times.txt" -Value $times -Encoding ascii
 if($GoldSample){Copy-Item -LiteralPath $GoldSample -Destination "$w\assets\gold.jpg"}
 Set-Content "$w\assets\truth.txt" -Value $truth -Encoding ascii
+for($i=0;$i -lt $ExtraSamples.Length;$i++){
+    Copy-Item -LiteralPath $ExtraSamples[$i] -Destination "$w\assets\sample-$i.jpg"
+}
 & "$tools\aapt2.exe" link -I $jar --manifest "$PSScriptRoot\DeviceManifest.xml" -A "$w\assets" -o "$w\app.apk"
 Check-Exit
 $appClasses=(Get-ChildItem "$base\.build\apk-*" -Directory | Where-Object {Test-Path "$($_.FullName)\app.jar"} | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName

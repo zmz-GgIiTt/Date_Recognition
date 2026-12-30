@@ -62,6 +62,14 @@ public final class MainActivity extends Activity {
         startActivityForResult(new Intent(this,ManualActivity.class),MANUAL);
     }
     void pick(int type){
+        if(type==CAMERA||type==ALBUM){
+            // Load while the operator is framing the shot or picking a photo.
+            worker.execute(()->{
+                try{prepareOcr();}catch(Exception|LinkageError|OutOfMemoryError ignored){
+                    // Retry on the same worker when an image is actually available.
+                }
+            });
+        }
         if(type==CAMERA||type==LIVE){
             if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
                 requestPermissions(new String[]{android.Manifest.permission.CAMERA},type);
@@ -159,13 +167,18 @@ public final class MainActivity extends Activity {
         if(!m.isIdentity())b=Bitmap.createBitmap(b,0,0,b.getWidth(),b.getHeight(),m,true);
         return b;
     }
+    private void prepareOcr()throws Exception{
+        if(ocr==null)ocr=new DateOcr(asset("det.onnx"),asset("rec.onnx"),getAssets().open("chars.txt"));
+    }
     private void process(Uri uri){
         PrintFormat format=products.current()==null?PrintFormat.AUTO:products.current().format();
         screen.busy();
         worker.execute(()->{
+            boolean camera=uri.equals(Uri.fromFile(PhotoProvider.file(this)));
+            File source=camera?PhotoProvider.file(this):local();
             try{
-                {
-                    try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(local())){
+                if(!camera){
+                    try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(source)){
                         byte[] buf=new byte[32768];int n,total=0;
                         while((n=in.read(buf))!=-1){
                             if((total+=n)>50000000)throw new IOException();
@@ -173,18 +186,17 @@ public final class MainActivity extends Activity {
                         }
                     }
                 }
-                Bitmap b=decode(local());
+                Bitmap b=decode(source);
                 int w=b.getWidth(),h=b.getHeight();
                 int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);
-                if(ocr==null)ocr=new DateOcr(asset("det.onnx"),asset("rec.onnx"),getAssets().open("chars.txt"));
+                prepareOcr();
                 DateOcr.Reading r=ocr.recognize(px,w,h,format);
                 runOnUiThread(()->{if(!isDestroyed())screen.show(b,r);});
             }catch(Exception|LinkageError|OutOfMemoryError e){
                 android.util.Log.e("DateCheck","Processing failed",e);
                 runOnUiThread(()->{if(!isDestroyed())screen.reset(e instanceof IOException?"照片无法读取，请重新选择":"本机识别失败，请重试或选择小图");});
             }finally{
-                local().delete();
-                if(uri.equals(Uri.fromFile(PhotoProvider.file(this))))PhotoProvider.file(this).delete();
+                source.delete();
             }
         });
     }

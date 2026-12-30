@@ -63,6 +63,21 @@ public final class DeviceTest extends Instrumentation {
             image.recycle();
         }finally{file.delete();}
     }
+    private void extraPhotos(AssetManager test,DateOcr ocr,StringBuilder log)throws Exception{
+        for(String name:test.list("")){
+            if(!name.startsWith("sample-"))continue;
+            File f=File.createTempFile("sample",".jpg",getTargetContext().getCacheDir());
+            try{
+                try(FileOutputStream out=new FileOutputStream(f)){out.write(read(test,name));}
+                Bitmap b=MainActivity.decode(f);
+                int w=b.getWidth(),h=b.getHeight();
+                int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);b.recycle();
+                long t=android.os.SystemClock.elapsedRealtime();
+                DateOcr.Reading r=ocr.recognize(px,w,h);
+                log.append(name+" "+r.pd+" "+r.time+" "+r.bb+" "+r.issue+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
+            }finally{f.delete();}
+        }
+    }
     public void onStart(){
         Bundle result=new Bundle();
         StringBuilder log=new StringBuilder();
@@ -99,6 +114,7 @@ public final class DeviceTest extends Instrumentation {
             String[] labels=new String(read(test,"truth.txt"),StandardCharsets.UTF_8).trim().split(" ");
             try(DateOcr ocr=new DateOcr(read(a,"det.onnx"),read(a,"rec.onnx"),a.open("chars.txt"))){
                 goldTest(test,ocr,log);
+                extraPhotos(test,ocr,log);
                 for(int i=1;i<=labels.length;i++){
                     try(InputStream in=test.open("image"+i+".png")){
                         Bitmap b=BitmapFactory.decodeStream(in);

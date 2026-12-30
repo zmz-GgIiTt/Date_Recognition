@@ -22,7 +22,7 @@ final class LiveSession {
     private final History history;
     private final LiveGate gate=new LiveGate();
     private final int[] sample=new int[48*20];
-    private Bitmap tiny;
+    private Bitmap tiny,previewBuffer;
     private boolean busy,ready,closed;
     private int total,failed,reviews;
     private long last;
@@ -59,6 +59,11 @@ final class LiveSession {
         root.addView(bar,MATCH_PARENT,WRAP_CONTENT);
         showRule();
         status();
+        worker.execute(()->{
+            try{prepareOcr();}catch(Exception|LinkageError|OutOfMemoryError ignored){
+                // The first real frame retries initialization and reports failures.
+            }
+        });
     }
     private byte[] asset(String name)throws Exception{
         return MainActivity.bytes(activity.getAssets().open(name),16000000);
@@ -144,20 +149,25 @@ final class LiveSession {
             if(!capture||busy)return;
             int w=Math.min(1024,Math.max(640,camera.getWidth()));
             int h=Math.max(1,Math.round((float)camera.getHeight()*w/camera.getWidth()));
-            Bitmap image=camera.getBitmap(w,h);
-            if(image==null)return;
+            if(previewBuffer==null||previewBuffer.getWidth()!=w||previewBuffer.getHeight()!=h)
+                previewBuffer=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            if(camera.getBitmap(previewBuffer)==null)return;
             int crop=Math.min(h,w*3/5);
-            Bitmap strip=Bitmap.createBitmap(image,0,(h-crop)/2,w,crop);
-            if(strip!=image)image.recycle();
+            // The worker owns its strip. The UI can refill the preview buffer independently.
+            Bitmap strip=h==crop?previewBuffer.copy(Bitmap.Config.ARGB_8888,false):
+                Bitmap.createBitmap(previewBuffer,0,(h-crop)/2,w,crop);
             int ticket=gate.epoch;
             PrintFormat format=item.format();
             busy=true;
             worker.execute(()->read(strip,ticket,format));
         }catch(RuntimeException|OutOfMemoryError ex){error();}
     }
+    private void prepareOcr()throws Exception{
+        if(ocr==null)ocr=new DateOcr(asset("det.onnx"),asset("rec.onnx"),activity.getAssets().open("chars.txt"));
+    }
     private void read(Bitmap strip,int ticket,PrintFormat format){
         try{
-            if(ocr==null)ocr=new DateOcr(asset("det.onnx"),asset("rec.onnx"),activity.getAssets().open("chars.txt"));
+            prepareOcr();
             int w=strip.getWidth(),h=strip.getHeight();
             int[] pixels=new int[w*h];strip.getPixels(pixels,0,w,0,0,w,h);
             if(lastTicket!=ticket){lastTicket=ticket;preferred=0;}
