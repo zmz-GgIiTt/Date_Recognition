@@ -15,9 +15,15 @@ final class Artwork extends View {
     private final Kind kind;
     private final int color;
 
+    private final PrintFormat format;
+
     Artwork(Context context, Kind kind, int color) {
+        this(context,kind,color,PrintFormat.AUTO);
+    }
+    Artwork(Context context, Kind kind, int color,PrintFormat format) {
         super(context);
         this.kind = kind;
+        this.format=format;
         this.color = color;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
@@ -116,9 +122,25 @@ final class Artwork extends View {
         fill(0xff315f57);
         paint.setTextSize(12);
         paint.setTypeface(Typeface.MONOSPACE);
-        for (int y : new int[]{70, 89}) {
-            c.drawText(y == 70 ? "PD" : "BB", 35, y, paint);
-            for (int j = 0; j < 8; j++) c.drawCircle(59 + j * 8, y - 4, 1.7f, paint);
+        paint.setTextAlign(Paint.Align.CENTER);
+        String date="••••••••",clock="••:••:••";
+        String[] lines;
+        switch(format){
+            case PD3: lines=new String[]{"PD:"+date,clock,"BB:"+date};break;
+            case PLAIN3: lines=new String[]{date,clock,date};break;
+            case PLAIN2: lines=new String[]{date,date};break;
+            case PE: lines=new String[]{"P:"+date,"E:"+date};break;
+            case SIDE: lines=new String[]{date+" ••:••",date};break;
+            case STAMP: lines=new String[]{date+" "+clock};break;
+            case SPLIT: lines=new String[]{date,clock};break;
+            case DATE: lines=new String[]{date};break;
+            case RG: lines=new String[]{date+" RG"};break;
+            case PAIR: lines=new String[]{date+"/"+date};break;
+            default: lines=new String[]{"PD:"+date,"BB:"+date};
+        }
+        for(int i=0;i<lines.length;i++){
+            paint.setTextSize(Math.min(12f,148f/lines[i].length()));
+            c.drawText(lines[i],76,79+19*(i-(lines.length-1)*.5f),paint);
         }
     }
 }

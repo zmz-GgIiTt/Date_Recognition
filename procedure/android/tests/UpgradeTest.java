@@ -7,8 +7,34 @@ import org.json.*;
 
 public class UpgradeTest {
     static void expect(boolean ok,String msg){if(!ok)throw new AssertionError(msg);}
+    static void layouts(byte[] seed)throws Exception{
+        Products p=new Products(Files.createTempDirectory(Paths.get(".build"),"formats-"),seed);
+        JSONObject old=new JSONObject(new String(seed,StandardCharsets.UTF_8));
+        JSONArray rows=old.getJSONArray("products");
+        for(int i=0;i<rows.length();i++)rows.getJSONObject(i).remove("format");
+        old.put("defaultCut",1).put("collections",new JSONArray().put(new JSONObject()
+            .put("name","old").put("criteria",new JSONObject().put("喷码格式",new JSONArray().put("无前缀双行")))
+            .put("include",new JSONArray()).put("exclude",new JSONArray())));
+        PrintFormat[] formats=new PrintFormat[p.size()];
+        for(int i=0;i<p.size();i++)formats[i]=p.at(i).format();
+        p.restore(old);
+        Products.FilterGroup group=new Products.FilterGroup(p.array("collections").getJSONObject(0));
+        for(int i=0;i<p.size();i++){
+            expect(p.at(i).format()==formats[i],"restore layout "+i);
+            expect(group.matches(p,i)==rows.getJSONObject(i).getBoolean("plain"),"preserve old group "+i);
+        }
+        p.change(x->x.getJSONArray("products").getJSONObject(0).put("format","RG"));
+        p.restore(new JSONObject(new String(p.exportData(),StandardCharsets.UTF_8)));
+        expect(p.at(0).format()==PrintFormat.RG&&p.defaultCut()==1,"keep custom rule");
+        expect(PrintFormat.PD3.review(PrintFormat.PD2,null)!=null,"missing middle row");
+        expect(PrintFormat.PD3.review(PrintFormat.PD3,"12:30")!=null,"missing seconds");
+        expect(PrintFormat.AUTO.review(PrintFormat.PLAIN3,"12:30:44")!=null,"unconfirmed order");
+        expect(PrintFormat.PLAIN3.review(PrintFormat.PLAIN3,"12:30:44")==null,"three rows");
+        expect(PrintFormat.PD2.review(PrintFormat.PD3,"12:30:44")!=null,"unexpected middle row");
+    }
     public static void main(String[] args)throws Exception{
         byte[] seed=Files.readAllBytes(Paths.get("procedure/android/assets/catalog.json"));
+        layouts(seed);
         Path dir=Files.createTempDirectory(Paths.get(".build"),"migration-");
         Products a=new Products(dir,seed);
         expect(a.size()==40&&a.array("groups").length()==0&&a.autoMask()==0,"no forced groups");

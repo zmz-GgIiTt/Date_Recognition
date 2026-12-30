@@ -43,7 +43,7 @@ final class LiveSession {
         product.setOnClickListener(v->choose());
         root.addView(product,0,new LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
         result=a.text("",15);
-        result.setLines(3);result.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        result.setLines(4);result.setEllipsize(android.text.TextUtils.TruncateAt.END);
         result.setPadding(12,16,12,16);
         result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(result,MATCH_PARENT,WRAP_CONTENT);
@@ -103,7 +103,7 @@ final class LiveSession {
             case SETUP: prompt="移开瓶子，保持空框，再点下方启动";action="空框启动";break;
             case PAUSED: prompt="已暂停 · 保持手机位置不变";action="继续";break;
             case LOCKED: prompt="移开瓶子，留空 1 秒";action="暂停";break;
-            case READING: prompt="正在识别，请保持不动";action="暂停";break;
+            case READING: prompt=gate.extended(SystemClock.elapsedRealtime())?"正在复核浅色字迹，请保持不动":"正在识别，请保持不动";action="暂停";break;
             default: prompt="请放入一瓶，将日期横放在框内";action="暂停";
         }
         if(!prompt.contentEquals(hint.getText()))hint.setText(prompt);
@@ -135,6 +135,7 @@ final class LiveSession {
         try{
             if(!sample())return;
             boolean capture=gate.observe(now,sample);
+            if(capture&&DateOcr.warmSurface(sample,48,20))gate.allowEnhancement();
             status();
             if(gate.expired(now)){
                 complete(null,null);
@@ -149,22 +150,26 @@ final class LiveSession {
             Bitmap strip=Bitmap.createBitmap(image,0,(h-crop)/2,w,crop);
             if(strip!=image)image.recycle();
             int ticket=gate.epoch;
-            boolean plain=item.row.optBoolean("plain");
+            PrintFormat format=item.format();
             busy=true;
-            worker.execute(()->read(strip,ticket,plain));
+            worker.execute(()->read(strip,ticket,format));
         }catch(RuntimeException|OutOfMemoryError ex){error();}
     }
-    private void read(Bitmap strip,int ticket,boolean plain){
+    private void read(Bitmap strip,int ticket,PrintFormat format){
         try{
             if(ocr==null)ocr=new DateOcr(asset("det.onnx"),asset("rec.onnx"),activity.getAssets().open("chars.txt"));
             int w=strip.getWidth(),h=strip.getHeight();
             int[] pixels=new int[w*h];strip.getPixels(pixels,0,w,0,0,w,h);
             if(lastTicket!=ticket){lastTicket=ticket;preferred=0;}
-            DateOcr.Reading r=ocr.preview(pixels,w,h,plain,preferred);
-            if(r.complete())preferred=r.previewMode;
+            DateOcr.Reading r=ocr.preview(pixels,w,h,format,preferred);
+            if(r.readable())preferred=r.previewMode;
             main.post(()->{
                 busy=false;
-                if(!closed&&ready&&gate.vote(ticket,r.pd,r.bb,r.issue!=null))complete(r,strip);
+                if(!closed&&ready){
+                    boolean accepted=r.check(format)==null;
+                    if(gate.vote(ticket,r.pd,accepted?r.bb:null,r.time,r.issue!=null,
+                            accepted&&r.format.single()))complete(r,strip);
+                }
                 strip.recycle();
             });
         }catch(Exception|LinkageError|OutOfMemoryError e){
@@ -186,10 +191,11 @@ final class LiveSession {
                 false,false,0,item.row.optInt("start"),scope==3);
         boolean pass="核验通过".equals(v.state),bad="异常".equals(v.state);
         int color=pass?0xff006958:bad?0xffa22c22:0xff805109;
-        String info=reason==null?"生产 "+pd+"   实印 "+bb+"\n"+
-            (v.expected==null?"":("应印 "+v.expected+"  "))+(!pass&&!bad&&scope==3?v.label:v.print):reason;
+        String info=reason==null?"生产 "+pd+(reading.time==null?"":"  "+reading.time)+"\n"+
+            (bb==null?"到期日未读到，请复核":("实印 "+bb+"  "+
+            (v.expected==null?"":("应印 "+v.expected+"  "))+(!pass&&!bad&&scope==3?v.label:v.print))):reason;
         try{
-            CheckRecord record=new CheckRecord(item.rule()+"\n"+item.mark(),pd,reading==null?null:reading.time,
+            CheckRecord record=new CheckRecord(item.rule()+"\n"+item.mark()+"\n喷码格式 · "+item.format().label,pd,reading==null?null:reading.time,
                     bb,v.expected,order,reason==null?v.label:reason,v.print,"","连续识别");
             history.save(item.name,v.state,record.encode(),products.option("photo")?frame:null);
             total++;if(bad)failed++;else if(!pass)reviews++;

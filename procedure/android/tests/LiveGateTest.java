@@ -74,6 +74,17 @@ public final class LiveGateTest {
     }
     public static void main(String[] args){
         new LiveGateTest().test();
+        LiveGate gate=new LiveGate();
+        int[] sample={0xffffffff};
+        gate.calibrate(new int[]{0xff000000});
+        gate.observe(0,sample);gate.observe(200,sample);gate.observe(300,sample);
+        expect(gate.expired(2700),"normal timeout");
+        gate.allowEnhancement();
+        expect(!gate.expired(2700)&&gate.expired(6800),"bounded enhancement timeout");
+        expect(!gate.vote(gate.epoch,PD,BB,"18:20:02",false,false),"first clock");
+        expect(!gate.vote(gate.epoch,PD,BB,"18:20:03",false,false),"changed clock");
+        expect(gate.expired(2700),"no wait on conflict");
+        for(int i=0;i<3;i++)expect(!gate.vote(gate.epoch,PD,BB,"18:20:02",false,false),"clock conflict");
         System.out.println("OK: 20 bottles, holds, identical dates, partial reads, pauses, switch, conflict, blank frames");
     }
 }

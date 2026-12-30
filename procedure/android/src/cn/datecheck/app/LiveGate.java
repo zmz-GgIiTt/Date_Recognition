@@ -10,9 +10,9 @@ final class LiveGate {
     private long entered=-1,left=-1,started,stable=-1;
     private boolean blocked;
     private final String[] window=new String[5];
-    private String seenPd,seenBb;
+    private String seenPd,seenBb,seenTime;
     private int count;
-    private boolean conflict;
+    private boolean conflict,enhancing,hasPair;
     int epoch;
 
     void calibrate(int[] pixels){
@@ -25,8 +25,8 @@ final class LiveGate {
         entered=left=stable=-1;
         previous=null;
         Arrays.fill(window,null);
-        seenPd=seenBb=null;
-        count=0;conflict=false;
+        seenPd=seenBb=seenTime=null;
+        count=0;conflict=enhancing=hasPair=false;
     }
     void pause(){
         if(phase==Phase.SETUP||phase==Phase.PAUSED)return;
@@ -82,21 +82,32 @@ final class LiveGate {
         return now-stable>=100;
     }
     boolean valid(int ticket){return ticket==epoch&&phase==Phase.READING&&left<0&&stable>=0;}
-    boolean expired(long now){return valid(epoch)&&now-started>=2400;}
+    void allowEnhancement(){enhancing=true;}
+    boolean extended(long now){return valid(epoch)&&now-started>=2400&&!conflict&&(enhancing||hasPair);}
+    boolean expired(long now){
+        long limit=conflict?2400:enhancing?6500:hasPair?3600:2400;
+        return valid(epoch)&&now-started>=limit;
+    }
     void lock(){reset(Phase.LOCKED);}
     // No synthetic pairs: each vote must come from a single complete frame.
     boolean vote(int ticket,String pd,String bb,boolean ambiguous){
+        return vote(ticket,pd,bb,null,ambiguous,false);
+    }
+    boolean vote(int ticket,String pd,String bb,String time,boolean ambiguous,boolean oneDate){
         if(!valid(ticket))return false;
+        if(time!=null&&seenTime!=null&&!time.equals(seenTime))conflict=true;
+        if(time!=null)seenTime=time;
         if(ambiguous || (pd!=null&&seenPd!=null&&!pd.equals(seenPd)) ||
                 (bb!=null&&seenBb!=null&&!bb.equals(seenBb)))conflict=true;
         if(pd!=null)seenPd=pd;
         if(bb!=null)seenBb=bb;
-        String pair=pd!=null&&bb!=null?pd+"/"+bb:null;
+        String pair=pd!=null&&(oneDate||bb!=null)?pd+"/"+bb+"/"+time:null;
         window[count++%window.length]=pair;
         if(conflict||pair==null)return false;
+        hasPair=true;
         int votes=0;
         for(String item:window)if(pair.equals(item))votes++;
         return votes>=3;
     }
-    String reason(){return conflict?"多帧读数冲突，请单拍复核":"未稳定读全两行日期，请单拍复核";}
+    String reason(){return conflict?"多帧读数冲突，请单拍复核":"未稳定读全喷码，请单拍复核";}
 }

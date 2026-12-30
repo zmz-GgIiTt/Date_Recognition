@@ -14,6 +14,36 @@ final class Products {
     private final Path file;
     private JSONObject data;
     private String committed;
+    private final Map<String,PrintFormat> factory=new HashMap<>();
+    private static String key(JSONObject row){return row.optString("name")+"\n"+row.optString("spec");}
+    private static PrintFormat parseFormat(JSONObject row){
+        try{return PrintFormat.valueOf(row.getString("format"));}
+        catch(Exception ignored){return row.optBoolean("plain")?PrintFormat.PLAIN2:PrintFormat.AUTO;}
+    }
+    private void fillFormats(JSONObject root)throws Exception{
+        JSONArray items=root.getJSONArray("products");
+        boolean legacy=false;
+        for(int i=0;i<items.length();i++){
+            JSONObject row=items.getJSONObject(i);
+            if(row.has("format"))continue;
+            legacy=true;
+            PrintFormat match=factory.get(key(row));
+            if(match==null||match.legacyPlain()!=row.optBoolean("plain"))match=parseFormat(row);
+            row.put("format",match.name());
+        }
+        // Expand both old filter options once so existing groups retain their members.
+        JSONArray groups=root.optJSONArray("collections");
+        if(!legacy||groups==null)return;
+        for(int i=0;i<groups.length();i++){
+            JSONObject criteria=groups.getJSONObject(i).getJSONObject("criteria");
+            JSONArray values=criteria.optJSONArray("喷码格式");
+            if(values==null)continue;
+            Set<String> expanded=new LinkedHashSet<>(strings(values));
+            boolean plain=expanded.remove("无前缀双行"),regular=expanded.remove("常规喷码");
+            for(PrintFormat f:PrintFormat.values())if(f.legacyPlain()?plain:regular)expanded.add(f.label);
+            criteria.put("喷码格式",new JSONArray(expanded));
+        }
+    }
     private boolean failed;
 
     Products(Path dir, byte[] seed) {
@@ -26,6 +56,14 @@ final class Products {
             JSONObject parsed=new JSONObject(new String(raw,StandardCharsets.UTF_8));
             boolean migrate=parsed.optInt("schema",1)<SCHEMA;
             data=upgrade(parsed);
+            if(seed.length>0){
+                JSONArray defaults=new JSONObject(new String(seed,StandardCharsets.UTF_8)).getJSONArray("products");
+                for(int i=0;i<defaults.length();i++){
+                    JSONObject row=defaults.getJSONObject(i);
+                    factory.put(key(row),parseFormat(row));
+                }
+            }
+            fillFormats(data);
             validate(data);
             if(migrate||recover) backup(dir,raw);
             if(fresh||migrate||recover) write(data);
@@ -80,6 +118,8 @@ final class Products {
             Set<String> names=new HashSet<>();
             for(int i=0;i<set.length();i++){
                 JSONObject p=set.getJSONObject(i);
+                if(set==items&&p.has("format")&&!parseFormat(p).name().equals(p.optString("format")))
+                    throw new IOException("未知的喷码格式，请检查备份版本");
                 String name=p.getString("name").trim();
                 int days=p.getInt("days"),g=p.optInt("group",-1),c=p.optInt("cut",-1);
                 if(name.isEmpty()||!names.add((name+"|"+p.optString("spec","")).toLowerCase(Locale.ROOT)))
@@ -115,7 +155,7 @@ final class Products {
         return committed.getBytes(StandardCharsets.UTF_8);
     }
     void restore(JSONObject next)throws Exception{
-        upgrade(next);validate(next);
+        upgrade(next);fillFormats(next);validate(next);
         if(Files.exists(file))backup(file.getParent(),Files.readAllBytes(file));
         write(next);
         data=next;committed=data.toString();failed=false;
@@ -352,8 +392,9 @@ final class Products {
         boolean matches(Products p,int id){
             if(criteria.isEmpty())return false;
             Entry item=p.at(id);
-            for(Map.Entry<String,Set<String>> filter:criteria.entrySet())
+            for(Map.Entry<String,Set<String>> filter:criteria.entrySet()){
                 if(!filter.getValue().contains(p.value(item,filter.getKey())))return false;
+            }
             return true;
         }
         boolean contains(Products p,int id){
@@ -448,7 +489,7 @@ final class Products {
             case "保质期":return e.period;
             case "扣减天数":return e.days>0?"扣 "+e.cut+" 天":"不按天核算";
             case "喷码位置":return e.row.optString("location","").trim();
-            case "喷码格式":return e.row.optBoolean("plain")?"无前缀双行":"常规喷码";
+            case "喷码格式":return e.format().label;
             case "规格":return e.row.optString("spec","").trim();
             case "日期标示方式":return choice(SCOPES,e.row.optInt("scope"));
             case "起算方式":return choice(STARTS,e.row.optInt("start"));
@@ -529,6 +570,7 @@ final class Products {
             period=days>0?days+" 天":p.optString("period","按原标示");
             source=p.optInt("cut",-1)>=0?"产品":g!=null&&g.optInt("cut",-1)>=0?"分组":"软件";
         }
+        PrintFormat format(){return parseFormat(row);}
         String mark(){return displayValue("日期标示方式",value(this,"日期标示方式"));}
         String rule(){return period+(days>0?"  ·  "+source+"扣 "+cut+" 天":"  ·  不折算天数");}
     }

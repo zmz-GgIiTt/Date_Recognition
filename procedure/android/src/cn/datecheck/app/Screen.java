@@ -46,7 +46,7 @@ public final class Screen {
     private final Products products;
     private final ScrollView scroll;
     private final LinearLayout body, dock;
-    private String orderPd, pd, bb, issue, error;
+    private String orderPd, pd, bb, error;
     private Bitmap photo;
     private boolean processing, hasResult, passed, reviewed;
 
@@ -99,7 +99,7 @@ public final class Screen {
         clear();
         hasResult = true;
         this.photo = photo;
-        pd=r.pd;bb=r.bb;issue=r.issue;clock=r.time;needsTemplate=r.needsTemplate;
+        pd=r.pd;bb=r.bb;reading=r;clock=r.time;
         render();
     }
 
@@ -111,8 +111,8 @@ public final class Screen {
 
     private void clear() {
         processing = hasResult = false;
-        pd = bb = issue = error = null;
-        photo = null;clock=null;needsTemplate=false;resetProof();
+        pd = bb = error = null;
+        photo = null;clock=null;reading=null;resetProof();
     }
 
     private void render() {
@@ -157,7 +157,7 @@ public final class Screen {
             LinearLayout hero = card(0xffe3f3ee);
             pad(hero, 16, 22, 16, 22);
             hero.setGravity(Gravity.CENTER);
-            hero.addView(new Artwork(activity, Artwork.Kind.CAP, TEAL), dp(94), dp(94));
+            hero.addView(new Artwork(activity, Artwork.Kind.CAP, TEAL, product==null?PrintFormat.AUTO:product.format()), dp(94), dp(94));
             TextView caption = label(error == null ? product==null?"拍清包装上的日期区域":"拍清"+(product.row.optString("location").isEmpty()?"包装":product.row.optString("location"))+"上的日期" : error, 17,
                     error == null ? INK : 0xff9a381f, true);
             caption.setGravity(Gravity.CENTER);
@@ -213,6 +213,7 @@ public final class Screen {
         name.setEllipsize(TextUtils.TruncateAt.END);
         select.addView(name);
         add(select,label(product==null?"也可拍照后再选择":mode==1?product.source+"扣 "+product.cut+" 天":product.rule(),13,MUTED,false),3);
+        if(mode==0&&product!=null)add(select,label("喷码 · "+product.format().label,13,MUTED,false),3);
         clickable(select,8,Color.TRANSPARENT,()->{if(mode==2)browse(1);else if(mode==0)browse(0);else chooseDays();});
         top.addView(select,flex());
         top.addView(smallButton(mode<0?"选天数":mode==1?"调整":"编辑",()->{
@@ -238,10 +239,8 @@ public final class Screen {
     private void resultSection(Products.Entry product) {
         Integer days=product==null?null:product.days;
         int scope=product==null?0:product.row.optInt("scope"),start=product==null?0:product.row.optInt("start");
-        if(needsTemplate&&(product==null||!product.row.optBoolean("plain"))){
-            add(body,label("这张照片使用了无前缀模板，当前产品未启用该模板。请核对后重拍。",16,0xff8b500b,true),14);
-            return;
-        }
+        PrintFormat expected=product==null?PrintFormat.AUTO:product.format();
+        String issue=reading.check(expected);
         Inspection v=new Inspection(pd,bb,issue,days,product==null?products.defaultCut():product.cut,orderPd,scope==1||scope==2,
                 verified,missing,markedDays,start,scope==3);
         boolean pass=v.state.equals("核验通过"),fail=v.state.equals("异常");
@@ -257,7 +256,10 @@ public final class Screen {
         LinearLayout result=panel();
         boolean optional=scope==1||scope==2;
         dateLine(result,"生产日期",optional&&pd==null?"可省略":pd);
-        if(clock!=null)result.addView(label("生产时间  "+clock,14,MUTED,false));
+        if(clock!=null||expected.timed()||reading.format.timed()){
+            divider(result);dateLine(result,"生产时间",clock);
+        }
+        if(reading.format==PrintFormat.RG)add(result,label("喷码后缀  RG",14,MUTED,false),4);
         divider(result);dateLine(result,"实印到期日",bb);
         divider(result);dateLine(result,"应印到期日",v.expected==null?"—":v.expected);
         add(result,label(orderPd==null?"未填工单，生产日未核对":"工单生产日  "+orderPd,13,MUTED,false),6);
@@ -269,7 +271,7 @@ public final class Screen {
             add(result,label(prompt,14,WARN,false),8);
         }else if(!saved){
             try{
-                String rule=product==null?"未选核验规则":product.rule()+"\n"+product.mark();
+                String rule=(product==null?"未选核验规则":product.rule()+"\n"+product.mark())+"\n喷码格式 · "+expected.label;
                 CheckRecord record=new CheckRecord(rule,pd,clock,bb,
                     v.expected,orderPd,v.label,v.print,markedDays==0?"":markedDays+" 天",checks);
                 history.save(product==null?"未选核验规则":product.name,v.state,record.encode(),products.option("photo")?photo:null);
@@ -327,7 +329,8 @@ public final class Screen {
     private final History history;
     private final LinearLayout nav;
     private int tab,catalogTab,markedDays,historyPage,historyState;
-    private boolean verified,missing,saved,needsTemplate;
+    private boolean verified,missing,saved;
+    private DateOcr.Reading reading;
     private String clock,filter="",checks="";
     private final String[] tabs={"核验","产品","记录","设置"};
 
@@ -990,7 +993,8 @@ public final class Screen {
             custom.setOnCheckedChangeListener((v,on)->update.run());update.run();p.addView(amount,MATCH_PARENT,WRAP_CONTENT);
             java.util.function.IntSupplier scope=group?null:dateMark(p,row.optInt("scope"));
             Spinner start=group?null:spinner(p,"实物同时标天数时的起算方式",Products.STARTS,row.optInt("start"));
-            CheckBox plain=group?null:check(p,"无前缀，首行生产日、次行到期日",row.optBoolean("plain"));
+            Spinner format=group?null:spinner(p,"喷码格式",PrintFormat.labels(),slot<0?0:products.at(slot).format().ordinal());
+            if(!group)add(p,label("三行请拍全首行生产日期、中间时间和末行到期日。无前缀时按实物行序选择。",13,MUTED,false),4);
             CheckBox disabled=group?null:check(p,"停用产品",row.optBoolean("disabled"));
 
             ScrollView sc=new ScrollView(activity);sc.addView(p);
@@ -1021,7 +1025,7 @@ public final class Screen {
                             Products.saveValues(root,row,values);
                             for(String field:added.keySet())Products.saveChoices(root,field,added.get(field));
                             row.put("location",location.getText().toString().trim()).put("spec",spec.getText().toString().trim()).put("group",g).put("start",start.getSelectedItemPosition())
-                                .put("scope",scope.getAsInt()).put("plain",plain.isChecked()).put("disabled",disabled.isChecked());
+                                .put("scope",scope.getAsInt()).put("format",PrintFormat.values()[format.getSelectedItemPosition()].name()).put("plain",PrintFormat.values()[format.getSelectedItemPosition()].legacyPlain()).put("disabled",disabled.isChecked());
                             if(use)Products.productRule(root,pos);
                             else if(pos==products.selectedIndex()&&disabled.isChecked())root.put("selected",-1);
                         }

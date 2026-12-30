@@ -140,7 +140,7 @@ public final class MainActivity extends Activity {
             }
         }catch(Exception ex){notice("操作失败，请检查备份文件和存储权限");}
     }
-    private Bitmap decode(File file)throws IOException{
+    static Bitmap decode(File file)throws IOException{
         BitmapFactory.Options o=new BitmapFactory.Options();
         o.inJustDecodeBounds=true;BitmapFactory.decodeFile(file.getPath(),o);
         if(o.outWidth<=0||o.outHeight<=0)throw new IOException();
@@ -160,7 +160,7 @@ public final class MainActivity extends Activity {
         return b;
     }
     private void process(Uri uri){
-        boolean plain=products.current()!=null&&products.current().row.optBoolean("plain");
+        PrintFormat format=products.current()==null?PrintFormat.AUTO:products.current().format();
         screen.busy();
         worker.execute(()->{
             try{
@@ -177,7 +177,7 @@ public final class MainActivity extends Activity {
                 int w=b.getWidth(),h=b.getHeight();
                 int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);
                 if(ocr==null)ocr=new DateOcr(asset("det.onnx"),asset("rec.onnx"),getAssets().open("chars.txt"));
-                DateOcr.Reading r=ocr.recognize(px,w,h,plain);
+                DateOcr.Reading r=ocr.recognize(px,w,h,format);
                 runOnUiThread(()->{if(!isDestroyed())screen.show(b,r);});
             }catch(Exception|LinkageError|OutOfMemoryError e){
                 android.util.Log.e("DateCheck","Processing failed",e);

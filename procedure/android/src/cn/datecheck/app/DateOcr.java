@@ -12,6 +12,7 @@ public final class DateOcr implements AutoCloseable {
     private final OrtSession detector, reader;
     private final List<String> alphabet = new ArrayList<>();
     private static final Pattern CODE = Pattern.compile("(?:(?:PD|BB|P|E):)?[0-9]{8}(?:(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?|[/;|][0-9]{8})?");
+    private static final Pattern CLOCK=Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?");
     private static final int[] CHANNEL = {0,8,16}; // BGR, from ARGB pixels
     private static final float[] MEAN = {.485f,.456f,.406f};
     private static final float[] STD = {.229f,.224f,.225f};
@@ -42,12 +43,16 @@ public final class DateOcr implements AutoCloseable {
 
     static final class Reading {
         String pd, bb, issue, time;
-        boolean needsTemplate;
+        PrintFormat format=PrintFormat.AUTO;
+        boolean readable(){return complete()||pd!=null&&format.single();}
+        String check(PrintFormat expected){
+            return issue!=null?issue:expected.review(format,time);
+        }
         int previewMode;
         boolean complete() {return pd != null && bb != null;}
         int count() {return (pd == null ? 0 : 1) + (bb == null ? 0 : 1);}
         Reading conflict() {
-            pd = bb = null;
+            pd = bb = time = null;format=PrintFormat.AUTO;
             issue = "发现多组或不一致的喷码，请只拍一个瓶盖并重试";
             return this;
         }
@@ -230,8 +235,22 @@ public final class DateOcr implements AutoCloseable {
                 .replaceAll("\\s+","").toUpperCase(Locale.ROOT).replace('：',':');
             text=text.replaceAll("(?<=[0-9]{4})[-./](?=[0-9]{2}[-./][0-9]{2})","")
                     .replaceAll("(?<=[0-9]{6})[-./](?=[0-9]{2}(?:$|[/;|]))","");
-            if(!CODE.matcher(text).matches() || (text.contains(":")&&!Character.isDigit(text.charAt(0))&&!text.matches("(?:P|E|PD|BB):[0-9]{8}")) || score/count<.90 || min<.60) continue;
-            if(matched!=null && !matched.equals(text)) return "CONFLICT";
+            if(count==0||score/count<.90||min<.60)continue;
+            // A lost dot in a faint colon may leave a period. Never alter the date digits.
+            if(text.matches("(PD|BB)[.。][0-9]{8}"))text=text.substring(0,2)+":"+text.substring(3);
+            if(text.startsWith("~"))continue;
+            // A faint clock may lose its separators. Only use it between two dates.
+            if(text.matches("[0-9]{2}[:.]?[0-9]{2}[:.]?[0-9]{2}")&&!CLOCK.matcher(text).matches()){
+                String digits=text.replaceAll("[:.]","");
+                String candidate=digits.substring(0,2)+":"+digits.substring(2,4)+":"+digits.substring(4);
+                if(CLOCK.matcher(candidate).matches())text="~"+candidate;
+            }
+            if(!CLOCK.matcher(text).matches()&&!(text.startsWith("~")&&CLOCK.matcher(text.substring(1)).matches())&&!text.matches("[0-9]{8}RG")&&
+               (!CODE.matcher(text).matches() || (text.contains(":")&&!Character.isDigit(text.charAt(0))&&!text.matches("(?:P|E|PD|BB):[0-9]{8}"))))continue;
+            if(matched!=null&&!matched.equals(text)){
+                if(!matched.replace("~","").equals(text.replace("~","")))return "CONFLICT";
+                text=text.replace("~","");
+            }
             box.reverse=row>=2;
             matched=text;
         }
@@ -239,11 +258,21 @@ public final class DateOcr implements AutoCloseable {
     }
 
 
-    private Reading scan(Photo im,int limit,boolean plain,boolean wide) throws OrtException {
+    private static double below(Box first,Box other){
+        return ((other.y-first.y)*first.u-(other.x-first.x)*first.v)*(first.reverse?-1:1);
+    }
+    private static boolean clockFits(Box first,Box clock,Box last){
+        if(first==null||clock.reverse!=first.reverse||Math.abs(clock.u*first.u+clock.v*first.v)<.90)return false;
+        double d=below(first,clock),offset=(clock.x-first.x)*first.u+(clock.y-first.y)*first.v;
+        return Math.abs(offset)<.50*first.w&&d>.25*first.h&&d<2.1*first.h&&
+               (last==null||below(first,last)>d+.25*first.h);
+    }
+    private Reading scan(Photo im,int limit,boolean wide) throws OrtException {
         Reading r=new Reading();
         List<Box> boxes=detect(im,limit);
         if(boxes.size()>12) return r.conflict();
-        Box pd=null,bb=null;
+        Box pd=null,bb=null,clock=null;
+        String stamp=null;
         String family=null;
         ArrayList<Box> bare=new ArrayList<>();
         ArrayList<String> nums=new ArrayList<>();
@@ -255,17 +284,28 @@ public final class DateOcr implements AutoCloseable {
                 String extra=read(im,b);
                 b.w=old;
                 if(text==null) text=extra;
-                else if(extra!=null && !extra.equals(text)) return r.conflict();
+                else if(extra!=null&&!extra.equals(text)){
+                    if(!extra.replace("~","").equals(text.replace("~","")))return r.conflict();
+                    text=text.replace("~","");
+                }
             }
             if(text==null)continue;
             if(text.equals("CONFLICT"))return r.conflict();
+            if(text.startsWith("~")||CLOCK.matcher(text).matches()){
+                if(clock!=null)return r.conflict();
+                clock=b;stamp=text;continue;
+            }
+            if(text.endsWith("RG")){
+                if(family!=null)return r.conflict();
+                family="rg";r.pd=text.substring(0,8);r.format=PrintFormat.RG;continue;
+            }
             if(text.matches("[0-9]{8}")){
                 bare.add(b); nums.add(text);
                 continue;
             }
             if(text.matches("[0-9]{8}[/;|][0-9]{8}")){
                 if(family!=null)return r.conflict();
-                family="same";
+                family="same";r.format=PrintFormat.PAIR;
                 r.pd=text.substring(0,8); r.bb=text.substring(9);
                 continue;
             }
@@ -273,6 +313,7 @@ public final class DateOcr implements AutoCloseable {
             String type=timed?"side":text.charAt(1)==':'?"short":"long";
             if(family!=null&&!family.equals(type))return r.conflict();
             family=type;
+            r.format=timed?PrintFormat.STAMP:type.equals("short")?PrintFormat.PE:PrintFormat.PD2;
             if(timed||text.startsWith("P")){
                 if(pd!=null)return r.conflict();
                 pd=b; r.pd=timed?text.substring(0,8):text.substring(text.indexOf(':')+1);
@@ -283,21 +324,30 @@ public final class DateOcr implements AutoCloseable {
             }
         }
         if("side".equals(family)) {
-            if(bare.size()>1)return r.conflict();
+            if(bare.size()>1||clock!=null)return r.conflict();
             if(bare.size()==1){
-                bb=bare.get(0);
+                bb=bare.get(0);r.format=PrintFormat.SIDE;
                 double dx=bb.x-pd.x,dy=bb.y-pd.y,sign=pd.reverse?-1:1;
                 double offset=(dx*pd.u+dy*pd.v)*sign+(pd.w-bb.w)/2;
                 double gap=(dy*pd.u-dx*pd.v)*sign;
                 if(Math.abs(offset)>.25*pd.w || gap<.4*pd.h || gap>1.95*pd.h || bb.w>.95*pd.w)return r.conflict();
                 r.bb=nums.get(0);
             }
-        } else if(family==null && plain && bare.size()==2) {
-            r.needsTemplate=true;
+        } else if(family==null && bare.size()==1) {
+            pd=bare.get(0);r.pd=nums.get(0);r.format=PrintFormat.DATE;
+        } else if(family==null && bare.size()==2) {
+            r.format=PrintFormat.PLAIN2;
             pd=bare.get(0);bb=bare.get(1);
             boolean firstAbove=((bb.y-pd.y)*pd.u-(bb.x-pd.x)*pd.v)*(pd.reverse?-1:1)>0;
             r.pd=nums.get(firstAbove?0:1);r.bb=nums.get(firstAbove?1:0);
-        } else if(bare.size()>1 || (r.complete()&&!bare.isEmpty()))return r.conflict();
+            if(!firstAbove){Box swap=pd;pd=bb;bb=swap;}
+        } else if(!bare.isEmpty())return r.conflict();
+        if(clock!=null&&pd!=null&&clockFits(pd,clock,bb)&&(!stamp.startsWith("~")||bb!=null)){
+            r.time=stamp.replace("~","");
+            if(r.format==PrintFormat.PD2)r.format=PrintFormat.PD3;
+            if(r.format==PrintFormat.PLAIN2)r.format=PrintFormat.PLAIN3;
+            if(r.format==PrintFormat.DATE)r.format=PrintFormat.SPLIT;
+        }
         if(pd!=null && bb!=null && !pd.adjacent(bb))return r.conflict();
         return r;
     }
@@ -336,58 +386,138 @@ public final class DateOcr implements AutoCloseable {
         return ch;
     }
 
+    // Metallic yellow lids have a bright red channel, with gradual shading and fine glints.
+    static boolean warmSurface(int[] px,int w,int h){
+        int warm=0,total=0;
+        for(int y=h/4;y<3*h/4;y+=Math.max(1,h/40))for(int x=w/4;x<3*w/4;x+=Math.max(1,w/40)){
+            int c=px[y*w+x],r=c>>16&255,g=c>>8&255,b=c&255;
+            if(r-g>10&&g-b>10&&r-b>36)warm++;
+            total++;
+        }
+        return warm*3>total;
+    }
+
+    private static int mean(int[] sums,int stride,int h,int x,int y,int radius){
+        int left=Math.max(0,x-radius),right=Math.min(stride-1,x+radius+1);
+        int top=Math.max(0,y-radius),bottom=Math.min(h,y+radius+1);
+        return (sums[bottom*stride+right]-sums[bottom*stride+left]
+                -sums[top*stride+right]+sums[top*stride+left])/((right-left)*(bottom-top));
+    }
+
+    // Subtract local illumination after suppressing speckle. Radius tracks image size.
+    private static int[] warmInk(int[] px,int w,int h){
+        int stride=w+1,scale=Math.max(w,h);
+        int[] sums=new int[stride*(h+1)],out=new int[w*h];
+        for(int y=0;y<h;y++){
+            int sum=0;
+            for(int x=0;x<w;x++){
+                sum+=px[y*w+x]>>16&255;
+                sums[(y+1)*stride+x+1]=sums[y*stride+x+1]+sum;
+            }
+        }
+        int small=Math.max(1,scale/850),large=Math.max(5,scale/90);
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int ink=mean(sums,stride,h,x,y,small)-mean(sums,stride,h,x,y,large);
+            out[y*w+x]=Math.max(0,Math.min(255,210+ink*10))*0x010101;
+        }
+        return out;
+    }
+
+    private static Reading prefer(Reading best,Reading next){
+        if(next.issue!=null)return next;
+        // A lone unlabelled date may be a clipped BB. Prefer explicitly labelled lines.
+        if(best.format==PrintFormat.DATE&&next.format!=PrintFormat.DATE&&next.count()>0)return next;
+        if(next.format==PrintFormat.DATE&&best.format!=PrintFormat.DATE&&best.count()>0)return best;
+        if((next.pd!=null&&best.pd!=null&&!next.pd.equals(best.pd))||
+           (next.bb!=null&&best.bb!=null&&!next.bb.equals(best.bb))||
+           (next.time!=null&&best.time!=null&&!next.time.equals(best.time)))return best.conflict();
+        return next.count()>best.count()||next.count()==best.count()&&next.time!=null?next:best;
+    }
+
+    private Reading scanWarm(int[] pixels,int width,int height,PrintFormat expected,int preferred)throws OrtException{
+        Reading best=new Reading();
+        if(!warmSurface(pixels,width,height))return best;
+        int[] ink=warmInk(pixels,width,height);
+        for(int pass=0;pass<2;pass++){
+            boolean turn=(preferred==7)^(pass==1);
+            Photo photo=new Photo(ink,width,height,turn);
+            Reading current=scan(photo,672,false);
+            if(current.issue==null&&current.count()>0&&(!current.readable()||current.check(expected)!=null))
+                current=prefer(current,scan(photo,736,false));
+            current.previewMode=turn?7:6;
+            best=prefer(best,current);
+            if(best.issue!=null||best.readable()&&best.check(expected)==null)return best;
+        }
+        return best;
+    }
+
     // Reuse a successful orientation and contrast setting for the next frame of this bottle.
     // Only the preprocessing choice is reused. Each reading still comes from fresh pixels.
-    Reading preview(int[] pixels,int width,int height,boolean plain,int preferred) throws OrtException {
-        Reading best=new Reading();
+    Reading preview(int[] pixels,int width,int height,PrintFormat expected,int preferred) throws OrtException {
         int[] sharp=null;
         // A faint-ink vote at 736 must be confirmed at 672 on the next frame.
         // Never let a different preprocessing path silently replace that confirmation.
         if(preferred==5){
             Photo faint=new Photo(enhance(pixels,width,height,true),width,height,false);
-            Reading confirmation=scan(faint,672,plain,true);
+            Reading confirmation=scan(faint,672,true);
+            if(confirmation.complete()&&confirmation.time==null&&
+                    (expected.timed()||expected==PrintFormat.AUTO)){
+                // The smaller detector can omit a faint middle row. Re-read this same frame.
+                Reading detail=scan(faint,736,true);
+                if(detail.complete())confirmation=prefer(confirmation,detail);
+                else if(detail.issue!=null)return detail;
+            }
             confirmation.previewMode=2;
             return confirmation.complete()?confirmation:confirmation.conflict();
         }
+        // Faint three-line codes often need the red-channel pass to separate the clock.
+        if(preferred==0&&expected==PrintFormat.PD3&&warmSurface(pixels,width,height))preferred=2;
+        boolean deferredWarm=preferred==2;
+        Reading best=deferredWarm?new Reading():scanWarm(pixels,width,height,expected,preferred);
+        if(best.issue!=null||best.readable()&&best.check(expected)==null)return best;
+        if(preferred>=6)preferred=0;
+        if(preferred==0&&best.format==PrintFormat.DATE)preferred=2;
         for(int i=0;i<5;i++){
             int mode=i==0?preferred:i<=preferred?i-1:i;
             boolean sharpen=mode==1||mode==4;
             if(sharpen&&sharp==null)sharp=enhance(pixels,width,height,false);
             int[] image=mode==2?enhance(pixels,width,height,true):sharpen?sharp:pixels;
             Photo photo=new Photo(image,width,height,mode>=3);
-            Reading current=scan(photo,sharpen?640:736,plain,mode==2);
+            Reading current=scan(photo,sharpen?640:736,mode==2);
             current.previewMode=mode==2?5:mode;
-            if(current.issue!=null)return current;
-            if((current.pd!=null&&best.pd!=null&&!current.pd.equals(best.pd))||
-               (current.bb!=null&&best.bb!=null&&!current.bb.equals(best.bb)))return best.conflict();
-            if(current.complete())return current;
-            if(current.count()>best.count())best=current;
+            best=prefer(best,current);
+            if(best.issue!=null||best.readable()&&best.check(expected)==null)return best;
+            if(i==0&&deferredWarm){
+                best=prefer(best,scanWarm(pixels,width,height,expected,0));
+                if(best.issue!=null||best.readable()&&best.check(expected)==null)return best;
+            }
         }
         return best;
     }
 
     public Reading recognize(int[] pixels,int width,int height) throws OrtException {
-        return recognize(pixels,width,height,false);
+        return recognize(pixels,width,height,PrintFormat.AUTO);
     }
-    public Reading recognize(int[] pixels,int width,int height,boolean plain) throws OrtException {
-        Reading best=new Reading();
+    public Reading recognize(int[] pixels,int width,int height,PrintFormat expected) throws OrtException {
+        Reading best=scanWarm(pixels,width,height,expected,0);
+        if(best.issue!=null||best.readable()&&best.check(expected)==null)return best;
         for(int phase=0;phase<4;phase++){
             int[] px=phase==0||phase==2?pixels:enhance(pixels,width,height,phase==3);
             int limit=new int[]{736,640,1120,736}[phase];
             for(boolean turn:new boolean[]{false,true}) {
                 Photo im=new Photo(px,width,height,turn);
-                Reading now=scan(im,limit,plain,phase==3);
-                if(now.issue!=null)return now;
-                if((now.pd!=null&&best.pd!=null&&!now.pd.equals(best.pd))||
-                   (now.bb!=null&&best.bb!=null&&!now.bb.equals(best.bb)))return best.conflict();
-                if(now.complete()){
+                Reading now=scan(im,limit,phase==3);
+                best=prefer(best,now);
+                if(best.issue!=null)return best;
+                if(now.readable()&&(now.check(expected)==null||expected==PrintFormat.AUTO&&now.format.bare())){
                     if(phase==3){
-                        Reading check=scan(im,672,plain,true);
-                        if(!now.pd.equals(check.pd)||!now.bb.equals(check.bb))return now.conflict();
+                        Reading check=scan(im,672,true);
+                        if(check.issue!=null||!Objects.equals(now.pd,check.pd)||!Objects.equals(now.bb,check.bb)||
+                           now.time!=null&&check.time!=null&&!now.time.equals(check.time))return now.conflict();
                     }
                     return now;
                 }
-                if(now.count()>best.count())best=now;
+
             }
         }
         return best;

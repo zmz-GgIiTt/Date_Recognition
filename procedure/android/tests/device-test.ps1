@@ -1,4 +1,4 @@
-param([string]$Jdk="D:\pycharm\PyCharm 2026.1.4\jbr")
+param([string]$Jdk="D:\pycharm\PyCharm 2026.1.4\jbr",[string]$GoldSample)
 $ErrorActionPreference="Stop"
 function Check-Exit {if($LASTEXITCODE){throw "Test build failed $LASTEXITCODE"}}
 $base=(Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -11,6 +11,10 @@ New-Item -ItemType Directory -Path "$w\classes","$w\assets","$w\dex" | Out-Null
 Copy-Item "$base\procedure\results\workbook-audit\originals\image*.png" -Destination "$w\assets"
 $truth=[regex]::Match((Get-Content "$PSScriptRoot\OcrTest.java" -Raw),'labels="([^"]+)"').Groups[1].Value
 if($truth.Split(" ").Length -ne 23){throw "Missing labels"}
+$times=[regex]::Match((Get-Content "$PSScriptRoot\OcrTest.java" -Raw),'times="([^"]+)"').Groups[1].Value
+if($times.Split(" ").Length -ne 23){throw "Missing times"}
+Set-Content "$w\assets\times.txt" -Value $times -Encoding ascii
+if($GoldSample){Copy-Item -LiteralPath $GoldSample -Destination "$w\assets\gold.jpg"}
 Set-Content "$w\assets\truth.txt" -Value $truth -Encoding ascii
 & "$tools\aapt2.exe" link -I $jar --manifest "$PSScriptRoot\DeviceManifest.xml" -A "$w\assets" -o "$w\app.apk"
 Check-Exit

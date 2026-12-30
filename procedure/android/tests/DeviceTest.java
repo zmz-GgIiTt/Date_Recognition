@@ -33,6 +33,36 @@ public final class DeviceTest extends Instrumentation {
             if(h.counts("")[0]!=30||h.counts("")[2]!=0)throw new AssertionError("delete");
         }
     }
+    private void goldTest(AssetManager test,DateOcr ocr,StringBuilder log)throws Exception{
+        if(!java.util.Arrays.asList(test.list("")).contains("gold.jpg"))return;
+        File file=File.createTempFile("gold",".jpg",getTargetContext().getCacheDir());
+        try{
+            try(FileOutputStream out=new FileOutputStream(file)){out.write(read(test,"gold.jpg"));}
+            Bitmap image=MainActivity.decode(file);
+            for(int width:new int[]{0,720,1024}){
+                Bitmap b=image;
+                if(width!=0){
+                    Bitmap scaled=Bitmap.createScaledBitmap(image,width,Math.round((float)image.getHeight()*width/image.getWidth()),true);
+                    int height=width*3/5;
+                    b=Bitmap.createBitmap(scaled,0,(scaled.getHeight()-height)/2,width,height);
+                    scaled.recycle();
+                }
+                int w=b.getWidth(),h=b.getHeight();
+                int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);
+                if(width!=0)b.recycle();
+                int mode=0;
+                for(int i=0;i<(width==0?1:3);i++){
+                    long t=android.os.SystemClock.elapsedRealtime();
+                    DateOcr.Reading r=width==0?ocr.recognize(px,w,h,PrintFormat.PD2):ocr.preview(px,w,h,PrintFormat.PD2,mode);
+                    mode=r.previewMode;
+                    log.append("gold "+w+"x"+h+" "+r.pd+" "+r.bb+" mode="+mode+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
+                    if(!"20261225".equals(r.pd)||!"20270128".equals(r.bb)||r.check(PrintFormat.PD2)!=null)
+                        throw new AssertionError("gold sample");
+                }
+            }
+            image.recycle();
+        }finally{file.delete();}
+    }
     public void onStart(){
         Bundle result=new Bundle();
         StringBuilder log=new StringBuilder();
@@ -65,8 +95,10 @@ public final class DeviceTest extends Instrumentation {
             }
             historyTest();
             log.append("history tests passed\n");
+            String[] times=new String(read(test,"times.txt"),StandardCharsets.UTF_8).trim().split(" ");
             String[] labels=new String(read(test,"truth.txt"),StandardCharsets.UTF_8).trim().split(" ");
             try(DateOcr ocr=new DateOcr(read(a,"det.onnx"),read(a,"rec.onnx"),a.open("chars.txt"))){
+                goldTest(test,ocr,log);
                 for(int i=1;i<=labels.length;i++){
                     try(InputStream in=test.open("image"+i+".png")){
                         Bitmap b=BitmapFactory.decodeStream(in);
@@ -75,33 +107,36 @@ public final class DeviceTest extends Instrumentation {
                         long t=android.os.SystemClock.elapsedRealtime();
                         DateOcr.Reading r=ocr.recognize(px,w,h);
                         String[] target=labels[i-1].split("-");
-                        boolean match=("202612"+target[0]).equals(r.pd)&&("2027"+target[1]).equals(r.bb)&&r.issue==null;
+                        boolean match=("202612"+target[0]).equals(r.pd)&&("2027"+target[1]).equals(r.bb)&&r.issue==null
+                            &&times[i-1].equals(r.time==null?"-":r.time);
                         if(match)ok++;else if(r.complete())wrong++;
                         long previewStart=android.os.SystemClock.elapsedRealtime();
-                        DateOcr.Reading live=ocr.preview(px,w,h,false,0);
+                        DateOcr.Reading live=ocr.preview(px,w,h,PrintFormat.AUTO,0);
                         if(live.complete()){
                             LiveGate gate=new LiveGate();
                             int[] sample={0xffffffff};
                             gate.calibrate(new int[]{0xff000000});
                             gate.observe(0,sample);gate.observe(200,sample);gate.observe(300,sample);
+                            if(DateOcr.warmSurface(px,w,h))gate.allowEnhancement();
                             int nextMode=live.previewMode;
                             for(int vote=0;vote<3;vote++){
-                                DateOcr.Reading again=vote==0?live:ocr.preview(px,w,h,false,nextMode);
+                                DateOcr.Reading again=vote==0?live:ocr.preview(px,w,h,PrintFormat.AUTO,nextMode);
                                 nextMode=again.previewMode;
-                                boolean locked=gate.vote(gate.epoch,again.pd,again.bb,again.issue!=null);
+                                boolean locked=gate.vote(gate.epoch,again.pd,again.bb,again.time,again.issue!=null,false);
                                 if(locked!=(vote==2))throw new AssertionError("preview consensus failed");
                             }
                             if(!gate.expired(300+android.os.SystemClock.elapsedRealtime()-previewStart))inTime++;
-                            if(("202612"+target[0]).equals(live.pd)&&("2027"+target[1]).equals(live.bb))previewOk++;
+                            if(("202612"+target[0]).equals(live.pd)&&("2027"+target[1]).equals(live.bb)
+                                    &&times[i-1].equals(live.time==null?"-":live.time))previewOk++;
                             else previewWrong++;
                         }
-                        log.append("preview "+i+" "+live.pd+" "+live.bb+" "+(android.os.SystemClock.elapsedRealtime()-previewStart)+"ms | ");
-                        log.append(i+" "+r.pd+" "+r.bb+" "+(match?"OK":"CHECK")+" "+(previewStart-t)+"ms\n");
+                        log.append("preview "+i+" "+live.pd+" "+live.time+" "+live.bb+" "+(android.os.SystemClock.elapsedRealtime()-previewStart)+"ms | ");
+                        log.append(i+" "+r.pd+" "+r.time+" "+r.bb+" "+(match?"OK":"CHECK")+" "+(previewStart-t)+"ms\n");
                     }
                 }
                 log.append("correct="+ok+" wrong="+wrong+" previewOnly="+previewOk+" previewWrong="+previewWrong+" threeWithinBudget="+inTime);
             }
-        }catch(Throwable ex){log.append(android.util.Log.getStackTraceString(ex));}
+        }catch(Throwable ex){wrong++;log.append(android.util.Log.getStackTraceString(ex));}
         result.putString("stream","\n"+log.toString()+"\n");
         finish(ok==23&&wrong==0&&previewOk>=22&&previewWrong==0?-1:0,result);
     }
