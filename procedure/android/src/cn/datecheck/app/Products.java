@@ -10,7 +10,7 @@ import java.util.*;
  * The factory catalog is a first-install seed only. Migrations keep unknown keys.
  */
 final class Products {
-    static final int SCHEMA=4;
+    static final int SCHEMA=5;
     private final Path file;
     private JSONObject data;
     private String committed;
@@ -243,6 +243,7 @@ final class Products {
                 else if(!defined.contains(name)||!unique.add(name))throw new IOException("分组属性无效");
             }
         }
+        validateCollections(x,items.length(),defined);
         for(int i=0;i<items.length();i++){
             JSONObject row=items.getJSONObject(i);
             if(!row.has("attributes"))continue;
@@ -251,6 +252,127 @@ final class Products {
                 String name=it.next();
                 if(!defined.contains(name)||!(values.get(name) instanceof String))throw new IOException("产品属性无效");
             }
+        }
+    }
+    List<String> presetsFor(String field){
+        JSONObject options=data.optJSONObject("fieldChoices");
+        return strings(options==null?null:options.optJSONArray(field));
+    }
+    static void saveChoices(JSONObject root,String field,Collection<String> values)throws Exception{
+        JSONObject options=root.optJSONObject("fieldChoices");
+        if(options==null)root.put("fieldChoices",options=new JSONObject());
+        options.put(field,new JSONArray(values));
+    }
+    // A preset can be offered even before it has been assigned to a product.
+    Map<String,Integer> counts(String field){
+        Map<String,Integer> counts=new LinkedHashMap<>();
+        for(String v:presetsFor(field))counts.put(v,0);
+        for(int i=0;i<size();i++){
+            String v=value(at(i),field);
+            if(!v.isEmpty())counts.put(v,counts.getOrDefault(v,0)+1);
+        }
+        return counts;
+    }
+    private static void validateChoices(JSONArray values,boolean allowEmpty)throws Exception{
+        Set<String> seen=new HashSet<>();
+        for(int i=0;i<values.length();i++){
+            String v=values.getString(i);
+            if(!(values.get(i) instanceof String)||!v.equals(v.trim())||(!allowEmpty&&v.isEmpty())||!seen.add(v))
+                throw new IOException("属性值为空或重复");
+        }
+    }
+    private static void validateCollections(JSONObject x,int total,List<String> defined)throws Exception{
+        if(x.has("fieldChoices")){
+            JSONObject options=x.getJSONObject("fieldChoices");
+            for(Iterator<String> it=options.keys();it.hasNext();){
+                String field=it.next();
+                if(!defined.contains(field))throw new IOException("未知的预设属性");
+                validateChoices(options.getJSONArray(field),false);
+            }
+        }
+        if(!x.has("collections"))return;
+        JSONArray groups=x.getJSONArray("collections");
+        Set<String> names=new HashSet<>();
+        JSONArray rules=x.getJSONArray("groups");
+        for(int i=0;i<rules.length();i++)names.add(rules.getJSONObject(i).getString("name").trim().toLowerCase(Locale.ROOT));
+        for(int i=0;i<groups.length();i++){
+            JSONObject row=groups.getJSONObject(i);
+            String name=row.getString("name").trim().toLowerCase(Locale.ROOT);
+            if(name.isEmpty()||!names.add(name))throw new IOException("分组名称为空或重复");
+            JSONObject criteria=row.getJSONObject("criteria");
+            for(Iterator<String> it=criteria.keys();it.hasNext();){
+                String k=it.next();
+                if(!defined.contains(k)&&!BUILT_INS.contains(k))throw new IOException("未知的分组属性");
+                JSONArray options=criteria.getJSONArray(k);
+                if(options.length()==0)throw new IOException("请选择属性值");
+                validateChoices(options,true);
+            }
+            Set<Integer> seen=new HashSet<>();
+            for(String key:new String[]{"include","exclude"}){
+                JSONArray ids=row.getJSONArray(key);
+                for(int j=0;j<ids.length();j++){
+                    int index=ids.getInt(j);
+                    if(index<0||index>=total||!seen.add(index)||!(ids.get(j) instanceof Integer))
+                        throw new IOException("分组成员无效");
+                }
+            }
+        }
+    }
+    // Membership is independent of shared date rules. Stable product slots survive sorting and renaming.
+    static final class FilterGroup {
+        final Map<String,Set<String>> criteria=new LinkedHashMap<>();
+        final Set<Integer> include=new LinkedHashSet<>(),exclude=new LinkedHashSet<>();
+        String name="";
+        FilterGroup(JSONObject row){
+            if(row==null)return;
+            name=row.optString("name");
+            JSONObject spec=row.optJSONObject("criteria");
+            for(Iterator<String> it=spec.keys();it.hasNext();){
+                String k=it.next();
+                criteria.put(k,new LinkedHashSet<>(strings(spec.optJSONArray(k))));
+            }
+            for(int i=0;i<row.optJSONArray("include").length();i++)include.add(row.optJSONArray("include").optInt(i));
+            for(int i=0;i<row.optJSONArray("exclude").length();i++)exclude.add(row.optJSONArray("exclude").optInt(i));
+        }
+        boolean matches(Products p,int id){
+            if(criteria.isEmpty())return false;
+            Entry item=p.at(id);
+            for(Map.Entry<String,Set<String>> filter:criteria.entrySet())
+                if(!filter.getValue().contains(p.value(item,filter.getKey())))return false;
+            return true;
+        }
+        boolean contains(Products p,int id){
+            return !p.at(id).row.optBoolean("disabled")&&!exclude.contains(id)&&(include.contains(id)||matches(p,id));
+        }
+        List<Integer> members(Products p,List<Integer> order){
+            List<Integer> ids=new ArrayList<>();
+            for(int id:order)if(contains(p,id))ids.add(id);
+            return ids;
+        }
+        void mark(Products p,int id,boolean checked){
+            include.remove(id);exclude.remove(id);
+            if(checked!=matches(p,id))(checked?include:exclude).add(id);
+        }
+        String summary(){
+            List<String> lines=new ArrayList<>();
+            for(Map.Entry<String,Set<String>> e:criteria.entrySet()){
+                List<String> labels=new ArrayList<>();
+                for(String v:e.getValue())labels.add(v.isEmpty()?"（未填）":v);
+                lines.add(e.getKey()+" · "+String.join("、",labels));
+            }
+            if(lines.isEmpty())lines.add("手动选择成员");
+            if(!include.isEmpty()||!exclude.isEmpty())lines.add("手动加入 "+include.size()+" 项，排除 "+exclude.size()+" 项");
+            return String.join("\n",lines);
+        }
+        void save(JSONObject root,int slot)throws Exception{
+            JSONArray list=root.optJSONArray("collections");
+            if(list==null)root.put("collections",list=new JSONArray());
+            JSONObject spec=new JSONObject();
+            for(Map.Entry<String,Set<String>> e:criteria.entrySet())spec.put(e.getKey(),new JSONArray(e.getValue()));
+            JSONObject row=slot<0?new JSONObject():list.getJSONObject(slot);
+            row.put("name",name.trim()).put("criteria",spec)
+                .put("include",new JSONArray(include)).put("exclude",new JSONArray(exclude));
+            if(slot<0)list.put(row);
         }
     }
     // Change definitions, stored values and selected criteria within one atomic settings write.
@@ -269,6 +391,18 @@ final class Products {
             if(pos>=0){
                 if(name==null)selected.remove(pos);else selected.set(pos,name);
                 x.put("groupFields",new JSONArray(selected));
+            }
+            JSONObject options=x.optJSONObject("fieldChoices");
+            if(options!=null&&options.has(old)){
+                Object presets=options.remove(old);
+                if(name!=null)options.put(name,presets);
+            }
+            JSONArray groups=x.optJSONArray("collections");
+            for(int i=0;groups!=null&&i<groups.length();i++){
+                JSONObject group=groups.getJSONObject(i),criteria=group.getJSONObject("criteria");
+                if(!criteria.has(old))continue;
+                if(name==null)throw new IOException("请先移除分组「"+group.getString("name")+"」中的此条件");
+                criteria.put(name,criteria.remove(old));
             }
             JSONArray rows=x.getJSONArray("products");
             for(int i=0;i<rows.length();i++){

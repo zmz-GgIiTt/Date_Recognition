@@ -30,6 +30,12 @@ public final class DeviceTest extends Instrumentation {
             java.util.List<Integer> order=ProductOrder.sorted(p);
             if(new java.util.HashSet<>(order).size()!=p.size())throw new AssertionError("lost product");
             log.append("customFields=").append(p.customFields().size()).append(" grouping=").append(p.grouping()).append("\n");
+            for(int j=0;j<p.array("collections").length();j++){
+                Products.FilterGroup f=new Products.FilterGroup(p.array("collections").optJSONObject(j));
+                log.append("criteria=").append(f.criteria.size()).append(" manualAdd=").append(f.include.size())
+                   .append(" manualRemove=").append(f.exclude.size()).append(" members=").append(f.members(p,order).size()).append("\n");
+            }
+            for(String field:p.customFields())log.append("presets=").append(p.presetsFor(field).size()).append("\n");
             log.append("products=").append(p.size()).append(" groups=").append(p.array("groups").length())
                .append(" default=").append(p.defaultCut()).append(" thumbnails=").append(p.option("photo"));
             if(p.current()!=null)log.append(" selected=").append(p.current().name).append(" days=").append(p.current().days)

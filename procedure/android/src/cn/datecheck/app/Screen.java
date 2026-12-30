@@ -197,7 +197,7 @@ public final class Screen {
         int selected=products.selectedIndex(),group=products.selectedGroup();
         int mode=selected>=0?0:products.selectedDays()>0?1:group>=0?2:-1;
         segments(new String[]{"按产品","按保质期","按分组"},mode,i->{
-            if(i==1)chooseDays();else browse(i==0?0:!products.grouping().isEmpty()&&products.array("groups").length()==0?2:1);
+            if(i==1)chooseDays();else browse(i==0?0:!products.grouping().isEmpty()&&products.array("groups").length()==0&&products.array("collections").length()==0?2:1);
         });
         LinearLayout settings=card(WHITE);
         pad(settings,14,6,14,4);
@@ -417,60 +417,89 @@ public final class Screen {
         input.setOnEditorActionListener((v,a,e)->{run.run();return true;});
         row.addView(smallButton("搜索",run));add(body,row,12);
     }
-    private void fieldName(String old,Collection<String> used,java.util.function.Consumer<String> accept){
+    private void fieldForm(String old,Collection<String> used,java.util.function.BiConsumer<String,List<String>> accept){
         LinearLayout form=column();pad(form,20,10,20,6);
         EditText input=input("例如 品牌、产线、包装材质");
-        input.setText(old==null?"":old);form.addView(input);
-        add(form,label(old==null?"所有产品均可填写此属性，留空也能保存。":"改名会同步更新已有属性值和自动分组条件。",14,MUTED,false),8);
-        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(old==null?"新增产品属性":"修改属性名称")
-            .setView(form).setPositiveButton("确定",null).setNegativeButton("取消",null).create();
+        form.addView(label("属性名称",14,MUTED,true));
+        input.setText(old==null?"":old);add(form,input,3);
+        add(form,label("预设值（选填，每行一个）",14,MUTED,true),12);
+        EditText options=input("例如\n一号线\n二号线");
+        options.setSingleLine(false);options.setMinLines(3);options.setMaxLines(6);
+        options.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        options.setGravity(Gravity.TOP);
+        if(old!=null)options.setText(String.join("\n",products.presetsFor(old)));
+        add(form,options,3);
+        add(form,label("预设值可在编辑产品和分组时选择。移除预设值不会清空产品上已填的内容。",14,MUTED,false),8);
+        ScrollView sc=new ScrollView(activity);sc.addView(form);
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(old==null?"新增产品属性":"编辑产品属性")
+            .setView(sc).setPositiveButton("确定",null).setNegativeButton("取消",null).create();
         dlg.show();
         dlg.getButton(-1).setOnClickListener(v->{
             String next=input.getText().toString().trim();
             List<String> taken=new ArrayList<>(used);taken.remove(old);
             try{Products.checkField(next,taken);}
             catch(IOException invalid){input.setError(invalid.getMessage());return;}
-            dlg.dismiss();accept.accept(next);
+            List<String> values=new ArrayList<>();
+            for(String text:options.getText().toString().split("\n")){
+                String val=text.trim();
+                if(val.isEmpty())continue;
+                if(values.contains(val)){options.setError("预设值重复 · "+val);return;}
+                values.add(val);
+            }
+            dlg.dismiss();accept.accept(next,values);
         });
     }
     private void manageFields(){
         LinearLayout p=column();pad(p,18,6,18,10);
         ScrollView scroll=new ScrollView(activity);scroll.addView(p);
-        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("产品属性").setView(scroll)
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("管理属性").setView(scroll)
             .setNegativeButton("完成",null).create();
-        add(p,label("在产品编辑页填写各项属性，之后可用来搜索和分组。",14,MUTED,false),6);
-        add(p,smallButton("＋ 新增属性",()->fieldName(null,products.customFields(),name->{
-            if(commit(x->Products.editField(x,null,name))){dlg.dismiss();render();manageFields();}
-        })),10);
-        for(String field:products.customFields()){
+        Runnable reload=()->{dlg.dismiss();render();manageFields();};
+        add(p,smallButton("＋ 新增属性",()->fieldForm(null,products.customFields(),(name,values)->{
+            if(commit(x->{Products.editField(x,null,name);Products.saveChoices(x,name,values);}))reload.run();
+        })),4);
+        List<String> all=products.customFields();all.addAll(Products.BUILT_INS);
+        for(String field:all){
+            boolean custom=!Products.BUILT_INS.contains(field);
+            Map<String,Integer> counts=products.counts(field);
             int filled=0;
-            for(int i=0;i<products.size();i++)if(!products.value(products.at(i),field).isEmpty())filled++;
+            for(int n:counts.values())filled+=n;
             final int count=filled;
-            LinearLayout r=row();
-            LinearLayout desc=column();
-            desc.addView(label(field,16,INK,true));
-            desc.addView(label(count+" 项产品已填",13,MUTED,false));
-            r.addView(desc,flex());
-            r.addView(smallButton("改名",()->fieldName(field,products.customFields(),name->{
-                if(commit(x->Products.editField(x,field,name))){dlg.dismiss();render();manageFields();}
-            })));
-            TextView remove=smallButton("删除",()->confirm("删除属性「"+field+"」？",
-                "将清除 "+count+" 项产品的该属性值，并从自动分组条件中移除。此操作无法撤销。",()->{
-                    if(commit(x->Products.editField(x,field,null))){dlg.dismiss();render();manageFields();}
+            LinearLayout section=column();pad(section,10,10,10,10);
+            section.setBackground(shape(PAPER,12));
+            LinearLayout heading=row();
+            heading.addView(label(field,17,INK,true),flex());
+            heading.addView(badge(custom?"自定义":"内置",custom?MINT:WHITE,TEAL));
+            section.addView(heading);
+            add(section,label(counts.size()+" 种值  ·  "+count+" 项已填  ·  "+(products.size()-count)+" 项未填",13,MUTED,false),4);
+            Set<String> presets=new HashSet<>(products.presetsFor(field));
+            for(Map.Entry<String,Integer> e:counts.entrySet()){
+                LinearLayout line=row();
+                line.addView(label(e.getKey(),15,INK,false),flex());
+                line.addView(label((presets.contains(e.getKey())?"预设  ":"")+e.getValue()+" 项",13,TEAL,false));
+                add(section,line,6);
+            }
+            if(custom){
+                TextView edit=smallButton("编辑属性",()->fieldForm(field,products.customFields(),(name,values)->{
+                    if(commit(x->{Products.editField(x,field,name);Products.saveChoices(x,name,values);}))reload.run();
                 }));
-            remove.setTextColor(0xffaa2e27);r.addView(remove);
-            add(p,r,10);
+                TextView remove=smallButton("删除",()->confirm("删除属性「"+field+"」？",
+                    "将清除 "+count+" 项产品的该属性值和预设值。已用作分组条件时，请先在对应分组中移除此条件。",()->{
+                        if(commit(x->Products.editField(x,field,null)))reload.run();
+                    }));
+                remove.setTextColor(0xffaa2e27);
+                pair(section,edit,remove);
+            }
+            add(p,section,12);
         }
-        add(p,label("内置属性",15,INK,true),18);
-        add(p,label(String.join("、",Products.BUILT_INS),14,MUTED,false),6);
         dlg.show();
     }
-    private void attributeInput(LinearLayout p,Map<String,EditText> inputs,String field,String value){
+    private void attributeInput(LinearLayout p,Map<String,EditText> inputs,String field,String value,Collection<String> presets){
         add(p,label(field,14,MUTED,true),8);
         AutoCompleteTextView input=new AutoCompleteTextView(activity);
         input.setSingleLine();input.setHint("填写"+field+"（选填）");input.setTextSize(16);
         input.setText(value,false);input.setThreshold(1);
-        Set<String> options=new LinkedHashSet<>();
+        Set<String> options=new LinkedHashSet<>(presets);
         for(int i=0;i<products.size();i++){
             String text=products.value(products.at(i),field);
             if(!text.isEmpty())options.add(text);
@@ -482,17 +511,18 @@ public final class Screen {
         inputs.put(field,input);
         add(p,input,0);
     }
-    private void attributeForm(LinearLayout p,Products.Entry entry,Map<String,EditText> inputs){
+    private void attributeForm(LinearLayout p,Products.Entry entry,Map<String,EditText> inputs,Map<String,List<String>> added){
         LinearLayout header=row();
         header.addView(label("自定义属性",15,INK,true),flex());
         LinearLayout fields=column();
-        header.addView(smallButton("＋ 新增属性",()->fieldName(null,inputs.keySet(),name->{
-            attributeInput(fields,inputs,name,"");
+        header.addView(smallButton("＋ 新增属性",()->fieldForm(null,inputs.keySet(),(name,values)->{
+            added.put(name,values);
+            attributeInput(fields,inputs,name,"",values);
             inputs.get(name).requestFocus();
         })));
         add(p,header,10);add(p,fields,0);
         for(String field:products.customFields())
-            attributeInput(fields,inputs,field,entry==null?"":products.value(entry,field));
+            attributeInput(fields,inputs,field,entry==null?"":products.value(entry,field),products.presetsFor(field));
     }
     private void configureAuto(){
         List<String> fields=products.allFields(),selected=products.grouping();
@@ -524,33 +554,167 @@ public final class Screen {
             LinearLayout p=panel();
             List<Integer> list=bucket.getValue();
             list.sort(Comparator.comparingInt(order::indexOf));
-            java.util.Map<String,Products.Entry> rules=products.variants(list);
             p.addView(label(bucket.getKey(),17,INK,true));
-            String[] titles=new String[list.size()];
-            for(int i=0;i<list.size();i++){
-                Products.Entry item=products.at(list.get(i));
-                titles[i]=item.name+"\n"+item.rule();
+            ruleButtons(p,bucket.getKey(),list);
+        }
+    }
+    private void ruleButtons(LinearLayout p,String title,List<Integer> list){
+        java.util.Map<String,Products.Entry> rules=products.variants(list);
+        String[] titles=new String[list.size()];
+        for(int i=0;i<list.size();i++){
+            Products.Entry item=products.at(list.get(i));
+            titles[i]=item.name+"\n"+item.rule();
+        }
+        boolean noDays=list.stream().anyMatch(i->products.at(i).days==0);
+        boolean single=rules.size()==1&&!noDays;
+        String[] options=rules.keySet().toArray(new String[0]);
+        if(!single||!title.equals(options[0]))add(p,label(single?"核验规则 · "+options[0]:rules.size()+" 种按天规则"+(noDays?" · 含年/月产品":""),
+                13,MUTED,false),5);
+        Runnable members=()->new AlertDialog.Builder(activity).setTitle("按产品核验")
+                .setItems(titles,(d,i)->select(list.get(i))).setNegativeButton("取消",null).show();
+        TextView view=smallButton("产品 "+list.size()+" 项",members);
+        if(rules.isEmpty()){add(p,view,8);return;}
+        java.util.function.IntConsumer use=i->{
+            Products.Entry e=rules.get(options[i]);
+            applyRule(x->Products.dayRule(x,e.days,e.cut));
+        };
+        Runnable choose=()->{
+            if(single)use.accept(0);
+            else new AlertDialog.Builder(activity).setTitle("选择保质期和扣减")
+                    .setItems(options,(d,i)->use.accept(i)).setNegativeButton("取消",null).show();
+        };
+        clickable(p,16,WHITE,choose);
+        pair(p,view,smallButton(single?"按此核验":"选择规则",choose));
+    }
+
+    private void filterValues(Products.FilterGroup draft,String field,Runnable refresh){
+        Map<String,Integer> counts=products.counts(field);
+        int missing=products.size();
+        for(int n:counts.values())missing-=n;
+        if(missing>0)counts.put("",missing);
+        Set<String> selected=draft.criteria.getOrDefault(field,Collections.emptySet());
+        for(String value:selected)counts.putIfAbsent(value,0);
+        List<String> values=new ArrayList<>(counts.keySet());
+        String[] names=new String[values.size()];
+        boolean[] checked=new boolean[values.size()];
+        for(int i=0;i<values.size();i++){
+            String value=values.get(i);
+            names[i]=(value.isEmpty()?"（未填）":value)+"  ·  "+counts.get(value)+" 项";
+            checked[i]=selected.contains(value);
+        }
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("选择"+field+"的值")
+            .setMultiChoiceItems(names,checked,(d,i,b)->checked[i]=b)
+            .setNegativeButton("取消",null).setNeutralButton("移除条件",(d,w)->{
+                draft.criteria.remove(field);refresh.run();
+            }).setPositiveButton("确定",null).create();
+        dlg.show();
+        dlg.getButton(-1).setOnClickListener(v->{
+            Set<String> chosen=new LinkedHashSet<>();
+            for(int i=0;i<checked.length;i++)if(checked[i])chosen.add(values.get(i));
+            if(chosen.isEmpty())draft.criteria.remove(field);else draft.criteria.put(field,chosen);
+            dlg.dismiss();refresh.run();
+        });
+    }
+    private void overrideMembers(Products.FilterGroup draft,List<Integer> order,Runnable refresh){
+        List<Integer> ids=new ArrayList<>();
+        for(int i:order)if(!products.at(i).row.optBoolean("disabled"))ids.add(i);
+        ids.sort(Comparator.comparingInt(i->draft.contains(products,i)?0:1));
+        if(ids.isEmpty()){toast("没有启用的产品");return;}
+        boolean[] checked=new boolean[ids.size()];
+        String[] names=new String[ids.size()];
+        for(int j=0;j<ids.size();j++){
+            int i=ids.get(j);
+            Products.Entry e=products.at(i);
+            checked[j]=draft.contains(products,i);
+            String status=draft.exclude.contains(i)?"手动排除":draft.include.contains(i)?"手动加入":
+                    draft.matches(products,i)?"符合条件":"未匹配";
+            names[j]=e.name+"\n"+status+" · "+e.rule();
+        }
+        new AlertDialog.Builder(activity).setTitle("勾选加入，取消勾选移出")
+            .setMultiChoiceItems(names,checked,(d,i,b)->checked[i]=b)
+            .setNegativeButton("取消",null).setPositiveButton("完成",(d,w)->{
+                for(int j=0;j<ids.size();j++){
+                    int i=ids.get(j);
+                    if(draft.contains(products,i)!=checked[j])draft.mark(products,i,checked[j]);
+                }
+                refresh.run();
+            }).show();
+    }
+    private void filterEditor(int slot){
+        Products.FilterGroup draft=new Products.FilterGroup(products.array("collections").optJSONObject(slot));
+        List<Integer> order=ProductOrder.sorted(products);
+        LinearLayout form=column();pad(form,16,6,16,12);
+        EditText name=input("分组名称");name.setText(draft.name);form.addView(name);
+        add(form,label("选择属性和值",16,INK,true),12);
+        add(form,label("同一属性选中任一值即可，不同属性需同时满足。留空可手动选成员。",13,MUTED,false),4);
+        LinearLayout filters=column();add(form,filters,4);
+        TextView summary=label("",14,TEAL,true);add(form,summary,8);
+        LinearLayout actions=column();add(form,actions,4);
+        Runnable refresh=new Runnable(){
+            public void run(){
+                filters.removeAllViews();actions.removeAllViews();
+                List<String> fields=products.customFields();fields.addAll(Products.BUILT_INS);
+                for(String field:fields){
+                    boolean on=draft.criteria.containsKey(field);
+                    LinearLayout line=row();line.setMinimumHeight(dp(46));
+                    CheckBox box=new CheckBox(activity);box.setChecked(on);box.setClickable(false);box.setFocusable(false);
+                    line.addView(box);
+                    LinearLayout info=column();
+                    info.addView(label(field,15,on?TEAL:INK,on));
+                    if(on){
+                        List<String> vals=new ArrayList<>();
+                        for(String v:draft.criteria.get(field))vals.add(v.isEmpty()?"（未填）":v);
+                        info.addView(label(String.join("、",vals),13,TEAL,false));
+                    }
+                    line.addView(info,flex());
+                    line.addView(label(on?"改值  ›":"选值  ›",14,TEAL,false));
+                    clickable(line,10,on?MINT:WHITE,()->filterValues(draft,field,this));
+                    box.setOnClickListener(v->{
+                        box.setChecked(on);
+                        if(on){draft.criteria.remove(field);run();}
+                        else filterValues(draft,field,this);
+                    });
+                    add(filters,line,2);
+                }
+                int matched=0;
+                for(int i:order)if(!products.at(i).row.optBoolean("disabled")&&draft.matches(products,i))matched++;
+                int total=draft.members(products,order).size();
+                summary.setText("自动匹配 "+matched+" 项  ·  最终 "+total+" 项\n手动加入 "+draft.include.size()+" 项  ·  排除 "+draft.exclude.size()+" 项");
+                add(actions,smallButton("查看并勾选成员（"+total+"）",()->overrideMembers(draft,order,this)),4);
+                if(!draft.include.isEmpty()||!draft.exclude.isEmpty())
+                    add(actions,smallButton("清除手动调整",()->{draft.include.clear();draft.exclude.clear();run();}),6);
             }
-            boolean noDays=list.stream().anyMatch(i->products.at(i).days==0);
-            boolean single=rules.size()==1&&!noDays;
-            String[] options=rules.keySet().toArray(new String[0]);
-            if(!single||!bucket.getKey().equals(options[0]))add(p,label(single?"核验规则 · "+options[0]:rules.size()+" 种按天规则"+(noDays?" · 含年/月产品":""),
-                    13,MUTED,false),5);
-            Runnable members=()->new AlertDialog.Builder(activity).setTitle("按产品核验")
-                    .setItems(titles,(d,i)->select(list.get(i))).setNegativeButton("取消",null).show();
-            TextView view=smallButton("产品 "+list.size()+" 项",members);
-            if(rules.isEmpty()){add(p,view,8);continue;}
-            java.util.function.IntConsumer use=i->{
-                Products.Entry e=rules.get(options[i]);
-                applyRule(x->Products.dayRule(x,e.days,e.cut));
-            };
-            Runnable choose=()->{
-                if(single)use.accept(0);
-                else new AlertDialog.Builder(activity).setTitle("选择保质期和扣减")
-                        .setItems(options,(d,i)->use.accept(i)).setNegativeButton("取消",null).show();
-            };
-            clickable(p,16,WHITE,choose);
-            pair(p,view,smallButton(single?"按此核验":"选择规则",choose));
+        };
+        refresh.run();
+        add(form,label("保存后自动更新，仅归类启用中的产品。手动排除会保留，产品的保质期与扣减不变。",13,MUTED,false),8);
+        ScrollView sc=new ScrollView(activity);sc.addView(form);
+        AlertDialog dlg=new AlertDialog.Builder(activity).setTitle(slot<0?"新增分组":"编辑分组").setView(sc)
+            .setNegativeButton("取消",null).setPositiveButton("保存",null)
+            .setNeutralButton("选成员",null).create();
+        dlg.show();
+        dlg.getButton(-3).setOnClickListener(v->overrideMembers(draft,order,refresh));
+        dlg.getButton(-1).setOnClickListener(v->{
+            draft.name=name.getText().toString().trim();
+            if(draft.name.isEmpty()){name.setError("请输入分组名称");return;}
+            if(commit(root->draft.save(root,slot))){dlg.dismiss();render();toast("分组已保存");}
+        });
+    }
+    private void savedGroups(){
+        List<Integer> order=ProductOrder.sorted(products);
+        JSONArray list=products.array("collections");
+        for(int i=0;i<list.length();i++){
+            final int slot=i;
+            Products.FilterGroup group=new Products.FilterGroup(list.optJSONObject(i));
+            List<Integer> ids=group.members(products,order);
+            LinearLayout p=panel();
+            p.addView(label(group.name,17,INK,true));
+            add(p,label(group.summary(),14,MUTED,false),4);
+            if(ids.isEmpty())add(p,label("暂无匹配产品",14,MUTED,false),6);
+            else ruleButtons(p,group.name,ids);
+            pair(p,smallButton("编辑分组",()->filterEditor(slot)),smallButton("删除分组",()->confirm(
+                "删除「"+group.name+"」？","只删除此分组，产品和核验规则均保留。",()->{
+                    if(commit(x->x.getJSONArray("collections").remove(slot)))render();
+                })));
         }
     }
 
@@ -592,9 +756,12 @@ public final class Screen {
         segments(new String[]{"产品列表","我的分组","自动分组"},catalogTab,this::browse);
         if(catalogTab==0){productList();return;}
         if(catalogTab==2){autoGroups();return;}
-        add(body,smallButton("＋ 新增分组",()->editor(-1,true)),10);
-        add(body,label("选择分组按组内保质期和扣减核验。产品单独设置的扣减仅在按产品核验时生效。",14,MUTED,false),10);
-        if(products.array("groups").length()==0)add(body,label("暂无分组，可新增分组或使用自动分组",16,MUTED,false),14);
+        add(body,smallButton("＋ 新增分组",()->filterEditor(-1)),10);
+        add(body,label("按属性和值自动归类，也可手动增减成员。",14,MUTED,false),8);
+        savedGroups();
+        add(body,label("共享核验规则",16,INK,true),18);
+        add(body,label("需要让多个产品使用相同的保质期时，可单独创建规则组。",13,MUTED,false),4);
+        add(body,smallButton("＋ 新增规则组",()->editor(-1,true)),8);
         for(int g=0;g<products.array("groups").length();g++){
             JSONObject group=products.group(g);
             String name=group.optString("name");
@@ -736,7 +903,8 @@ public final class Screen {
             EditText location=input("喷码位置（选填）");
             if(!group){p.addView(spec);location.setText(row.optString("location"));p.addView(location);}
             Map<String,EditText> inputs=new LinkedHashMap<>();
-            if(!group)attributeForm(p,slot<0?null:products.at(slot),inputs);
+            Map<String,List<String>> added=new LinkedHashMap<>();
+            if(!group)attributeForm(p,slot<0?null:products.at(slot),inputs,added);
             String[] groups=new String[products.array("groups").length()+1];groups[0]="独立设置";
             for(int i=1;i<groups.length;i++)groups[i]=products.group(i-1).optString("name");
             Spinner groupChoice=group?null:spinner(p,"规则分组",groups,row.optInt("group",-1)+1);
@@ -778,7 +946,7 @@ public final class Screen {
             CheckBox disabled=group?null:check(p,"停用产品",row.optBoolean("disabled"));
 
             ScrollView sc=new ScrollView(activity);sc.addView(p);
-            AlertDialog dlg=new AlertDialog.Builder(activity).setTitle((slot<0?"新增":"编辑")+(group?"分组":"产品"))
+            AlertDialog dlg=new AlertDialog.Builder(activity).setTitle((slot<0?"新增":"编辑")+(group?"规则组":"产品"))
                 .setView(sc).setPositiveButton("保存",null).setNegativeButton("取消",null)
                 .setNeutralButton("保存并选用",null).create();
             dlg.show();
@@ -803,6 +971,7 @@ public final class Screen {
                             for(Map.Entry<String,EditText> field:inputs.entrySet())
                                 values.put(field.getKey(),field.getValue().getText().toString());
                             Products.saveValues(root,row,values);
+                            for(String field:added.keySet())Products.saveChoices(root,field,added.get(field));
                             row.put("location",location.getText().toString().trim()).put("spec",spec.getText().toString().trim()).put("group",g).put("start",start.getSelectedItemPosition())
                                 .put("scope",scope.getSelectedItemPosition()).put("plain",plain.isChecked()).put("disabled",disabled.isChecked());
                             if(use)Products.productRule(root,pos);

@@ -86,6 +86,37 @@ public class UpgradeTest {
             try{b.change(x->Products.editField(x,null,invalid));throw new AssertionError();}catch(java.io.IOException ok){}
         }
         try{b.change(x->Products.setGrouping(x,List.of("不存在")));throw new AssertionError();}catch(java.io.IOException ok){}
+        b.change(x->Products.saveChoices(x,"产线",List.of("1","2","3")));
+        expect(b.counts("产线").equals(Map.of("1",1,"2",1,"3",0)),"preset and observed counts");
+        Products.FilterGroup draft=new Products.FilterGroup(null);
+        draft.name="双条件";
+        draft.criteria.put("客户",Set.of("A"));
+        draft.criteria.put("产线",Set.of("1","2"));
+        List<Integer> order=List.of(0,1,2,3);
+        expect(draft.members(b,order).equals(List.of(0,1)),"OR within one field");
+        draft.criteria.put("产线",Set.of("1"));
+        expect(draft.members(b,order).equals(List.of(0)),"AND across fields");
+        draft.mark(b,0,false);
+        draft.mark(b,2,true);
+        b.change(x->draft.save(x,-1));
+        b.change(x->Products.editField(x,"产线","车间"));
+        Products after=new Products(dir,seed);
+        Products.FilterGroup reloaded=new Products.FilterGroup(after.array("collections").getJSONObject(0));
+        expect(reloaded.members(after,order).equals(List.of(2))&&after.counts("车间").get("3")==0,"persist manual overrides");
+        expect(reloaded.criteria.containsKey("车间")&&!reloaded.criteria.containsKey("产线"),"rename in criteria");
+        try{after.change(x->Products.editField(x,"车间",null));throw new AssertionError();}catch(java.io.IOException ok){}
+        after.change(x->Products.saveValues(x,x.getJSONArray("products").getJSONObject(1),Map.of("客户","A","车间","1")));
+        expect(reloaded.members(after,order).equals(List.of(1,2))&&after.at(0).cut==0,"live membership and original dates");
+        after.change(x->x.getJSONArray("products").getJSONObject(2).put("disabled",true));
+        expect(reloaded.members(after,order).equals(List.of(1)),"disabled entry hidden");
+        reloaded.mark(after,0,true);
+        expect(reloaded.exclude.isEmpty()&&reloaded.members(after,order).equals(List.of(0,1)),"undo removal");
+        Products.FilterGroup manual=new Products.FilterGroup(null);
+        manual.mark(after,3,true);
+        expect(manual.members(after,order).equals(List.of(3)),"manual only");
+        after.change(x->x.getJSONArray("collections").remove(0));
+        expect(after.size()==40&&after.array("collections").length()==0,"deleting group keeps products");
+        b.restore(new JSONObject(new String(b.exportData(),StandardCharsets.UTF_8)));
         byte[] snapshot=b.exportData();
         expect(new JSONObject(new String(snapshot,StandardCharsets.UTF_8)).getString("extension").equals("keep"),"unknown keys");
         try{b.change(x->x.put("defaultCut",15));throw new AssertionError();}catch(java.io.IOException ok){}
