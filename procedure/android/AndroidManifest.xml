@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cn.datecheck.app" android:versionCode="8" android:versionName="0.3.0">
+    package="cn.datecheck.app" android:versionCode="9" android:versionName="0.3.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
@@ -16,6 +16,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".ManualActivity" android:exported="false" android:label="使用手册"/>
         <activity android:name=".QuickCameraActivity" android:exported="false"
             android:screenOrientation="portrait" android:theme="@android:style/Theme.Material.NoActionBar"/>
         <provider android:name=".PhotoProvider" android:authorities="cn.datecheck.app.capture"

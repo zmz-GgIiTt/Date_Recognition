@@ -10,7 +10,7 @@ import android.view.View;
 
 /** Small vector marks and viewfinder illustration, with no bitmap or font assets. */
 final class Artwork extends View {
-    enum Kind { MARK, CAMERA, GALLERY, ARROW, CAP }
+    enum Kind { MARK, CAMERA, GALLERY, ARROW, CAP, BOOK }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Kind kind;
     private final int color;
@@ -30,6 +30,17 @@ final class Artwork extends View {
         c.scale(scale, scale);
         stroke(color, 1.8f);
         switch (kind) {
+            case BOOK:
+                Path book = new Path();
+                for(int side:new int[]{-1,1}){
+                    book.moveTo(12,6);
+                    book.quadTo(12+side*4,3.5f,12+side*10,5);
+                    book.lineTo(12+side*10,19);
+                    book.quadTo(12+side*4,17.5f,12,20);
+                    book.close();
+                }
+                c.drawPath(book,paint);
+                break;
             case CAMERA:
                 Path frame = new Path();
                 frame.moveTo(4, 6.5f);

@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    static final int CAMERA=11, ALBUM=12, EXPORT=13, IMPORT=14, QUICK=15, LIVE=16;
+    static final int CAMERA=11, ALBUM=12, EXPORT=13, IMPORT=14, QUICK=15, LIVE=16, MANUAL=17;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private DateOcr ocr;
     private Screen screen;
@@ -58,6 +58,9 @@ public final class MainActivity extends Activity {
                 catch(ActivityNotFoundException e){notice("请在系统设置中打开相机权限");}
             }).show();
     }
+    void openManual(){
+        startActivityForResult(new Intent(this,ManualActivity.class),MANUAL);
+    }
     void pick(int type){
         if(type==CAMERA||type==LIVE){
             if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
@@ -98,6 +101,10 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request,int code,Intent result){
         super.onActivityResult(request,code,result);
         if(request==CAMERA)revokeUriPermission(PhotoProvider.URI,3);
+        if(request==MANUAL){
+            if(code==RESULT_OK)screen.openCheck();
+            return;
+        }
         if(request==LIVE){
             if(code==RESULT_FIRST_USER)notice("无法启动连续识别，请使用单拍或相册");
             return;

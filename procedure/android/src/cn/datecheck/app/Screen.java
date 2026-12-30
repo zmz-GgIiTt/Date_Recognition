@@ -1056,7 +1056,18 @@ public final class Screen {
         confirm("默认扣减 "+products.defaultCut()+" → "+n+" 天","影响 "+count+" 项产品。历史记录不变。\n\n"+affected,
             ()->{if(commit(root->root.put("defaultCut",n))){saved=false;render();}});
     }
+    void openCheck(){go(0);}
     private void settings(){
+        LinearLayout guide=row();
+        pad(guide,15,14,12,14);
+        clickable(guide,16,TEAL,activity::openManual);
+        guide.addView(new Artwork(activity,Artwork.Kind.BOOK,WHITE),dp(30),dp(30));
+        LinearLayout caption=column();pad(caption,12,0,6,0);
+        caption.addView(label("使用手册",18,WHITE,true));
+        add(caption,label("新手图解 · 拍照、核验与复核",14,MINT,false),3);
+        guide.addView(caption,flex());
+        guide.addView(new Artwork(activity,Artwork.Kind.ARROW,WHITE),dp(22),dp(22));
+        add(body,guide,14);
         LinearLayout p=panel();
         p.addView(label("企业喷码规则",17,INK,true));
         add(p,label("产品自定义优先，其次分组，最后使用软件默认。扣减仅用于企业比对。",14,MUTED,false),6);
