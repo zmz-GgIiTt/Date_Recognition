@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cn.datecheck.app" android:versionCode="6" android:versionName="0.2.4">
+    package="cn.datecheck.app" android:versionCode="7" android:versionName="0.2.5">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
     <application android:label="食品日期核验" android:icon="@drawable/app_icon"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
@@ -13,6 +16,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".QuickCameraActivity" android:exported="false"
+            android:screenOrientation="portrait" android:theme="@android:style/Theme.Material.NoActionBar"/>
         <provider android:name=".PhotoProvider" android:authorities="cn.datecheck.app.capture"
             android:exported="false" android:grantUriPermissions="true"/>
     </application>

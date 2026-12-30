@@ -48,7 +48,7 @@ public final class Screen {
     private final LinearLayout body, dock;
     private String orderPd, pd, bb, issue, error;
     private Bitmap photo;
-    private boolean processing, hasResult;
+    private boolean processing, hasResult, passed, reviewed;
 
     public Screen(MainActivity activity, Products catalog, Runnable onCamera, Runnable onAlbum) {
         this.activity = activity;
@@ -116,6 +116,7 @@ public final class Screen {
     }
 
     private void render() {
+        passed=false;
         body.removeAllViews();
         dock.removeAllViews();
         dock.setVisibility(tab==0?View.VISIBLE:View.GONE);
@@ -166,7 +167,7 @@ public final class Screen {
             add(hero, help, 6);
             add(body, hero, 14);
         }
-        View camera = action(Artwork.Kind.CAMERA, hasResult ? "重新拍照" : "拍照识别", true, onCamera);
+        View camera = action(Artwork.Kind.CAMERA, passed ? "拍下一件" : hasResult ? "重新拍照" : "拍照识别", true, onCamera);
         View album = action(Artwork.Kind.GALLERY, "相册", false, onAlbum);
         dock.addView(camera, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.65f));
         LinearLayout.LayoutParams lp = flex();
@@ -240,6 +241,7 @@ public final class Screen {
         Inspection v=new Inspection(pd,bb,issue,days,product==null?products.defaultCut():product.cut,orderPd,scope==1||scope==2,
                 verified,missing,markedDays,start,scope==3);
         boolean pass=v.state.equals("核验通过"),fail=v.state.equals("异常");
+        passed=pass;
         int tint=pass?TEAL:fail?0xffaa2e27:0xff8b500b;
         LinearLayout summary=card(pass?MINT:fail?0xffffeae7:0xfffff1d9);
         pad(summary,16,14,16,14);
@@ -249,7 +251,8 @@ public final class Screen {
         add(summary,label("企业喷码　"+v.print,15,tint,true),6);
         add(body,summary,14);
         LinearLayout result=panel();
-        dateLine(result,"生产日期",pd);
+        boolean optional=scope==1||scope==2;
+        dateLine(result,"生产日期",optional&&pd==null?"可省略":pd);
         if(clock!=null)result.addView(label("生产时间  "+clock,14,MUTED,false));
         divider(result);dateLine(result,"实印到期日",bb);
         divider(result);dateLine(result,"应印到期日",v.expected==null?"—":v.expected);
@@ -257,9 +260,13 @@ public final class Screen {
         add(result,label("只核对已检查项 · "+(checks.isEmpty()?"其他包装项目未核验":checks),13,MUTED,false),4);
         if(markedDays>0)add(result,label("实物保质期 "+markedDays+" 天  ·  "+(start==0?"起算待确认":start==1?"当日起算":"次日起算"),14,MUTED,false),8);
         add(result,smallButton("包装人工复核",()->review(product)),10);
-        if(!saved){
+        if(!reviewed && !fail && (pd==null||bb==null||issue!=null)){
+            String prompt=optional&&bb!=null?"请核实包装上的保质期后保存复核结果。":"本次未自动保存。请重拍或完成人工复核。";
+            add(result,label(prompt,14,WARN,false),8);
+        }else if(!saved){
             try{
-                CheckRecord record=new CheckRecord(product==null?"未选核验规则":product.rule(),pd,clock,bb,
+                String rule=product==null?"未选核验规则":product.rule()+"\n"+product.mark();
+                CheckRecord record=new CheckRecord(rule,pd,clock,bb,
                     v.expected,orderPd,v.label,v.print,markedDays==0?"":markedDays+" 天",checks);
                 history.save(product==null?"未选核验规则":product.name,v.state,record.encode(),products.option("photo")?photo:null);
                 saved=true;
@@ -330,7 +337,7 @@ public final class Screen {
         tab=i;filter="";historyPage=0;historyState=0;
         render();
     }
-    private void resetProof(){verified=missing=saved=false;markedDays=0;checks="";}
+    private void resetProof(){verified=missing=saved=reviewed=false;markedDays=0;checks="";}
     private void confirm(String title,String msg,Runnable run){
         new AlertDialog.Builder(activity).setTitle(title).setMessage(msg).setNegativeButton("取消",null)
             .setPositiveButton("确认",(d,w)->run.run()).show();
@@ -473,7 +480,7 @@ public final class Screen {
             Set<String> presets=new HashSet<>(products.presetsFor(field));
             for(Map.Entry<String,Integer> e:counts.entrySet()){
                 LinearLayout line=row();
-                line.addView(label(e.getKey(),15,INK,false),flex());
+                line.addView(label(Products.displayValue(field,e.getKey()),15,INK,false),flex());
                 line.addView(label((presets.contains(e.getKey())?"预设  ":"")+e.getValue()+" 项",13,TEAL,false));
                 add(section,line,6);
             }
@@ -597,7 +604,7 @@ public final class Screen {
         boolean[] checked=new boolean[values.size()];
         for(int i=0;i<values.size();i++){
             String value=values.get(i);
-            names[i]=(value.isEmpty()?"（未填）":value)+"  ·  "+counts.get(value)+" 项";
+            names[i]=Products.displayValue(field,value)+"  ·  "+counts.get(value)+" 项";
             checked[i]=selected.contains(value);
         }
         AlertDialog dlg=new AlertDialog.Builder(activity).setTitle("选择"+field+"的值")
@@ -661,7 +668,7 @@ public final class Screen {
                     info.addView(label(field,15,on?TEAL:INK,on));
                     if(on){
                         List<String> vals=new ArrayList<>();
-                        for(String v:draft.criteria.get(field))vals.add(v.isEmpty()?"（未填）":v);
+                        for(String v:draft.criteria.get(field))vals.add(Products.displayValue(field,v));
                         info.addView(label(String.join("、",vals),13,TEAL,false));
                     }
                     line.addView(info,flex());
@@ -797,7 +804,7 @@ public final class Screen {
                 if(choices.isEmpty()){toast("尚未填写此属性");return;}
                 List<String> values=new ArrayList<>(choices.keySet());
                 String[] labels=new String[values.size()];
-                for(int j=0;j<labels.length;j++)labels[j]=values.get(j)+"  ·  "+choices.get(values.get(j)).size()+" 项";
+                for(int j=0;j<labels.length;j++)labels[j]=Products.displayValue(field,values.get(j))+"  ·  "+choices.get(values.get(j)).size()+" 项";
                 boolean[] checked=new boolean[labels.length];
                 new AlertDialog.Builder(activity).setTitle("选择"+field)
                     .setMultiChoiceItems(labels,checked,(a,i,b)->checked[i]=b)
@@ -889,6 +896,44 @@ public final class Screen {
         });
     }
 
+    private RadioButton radio(RadioGroup parent,String title){
+        RadioButton b=new RadioButton(activity);
+        b.setId(View.generateViewId());
+        b.setText(title);b.setTextColor(INK);b.setTextSize(15);
+        b.setButtonTintList(ColorStateList.valueOf(TEAL));
+        b.setMinHeight(dp(46));pad(b,4,5,0,5);
+        parent.addView(b,MATCH_PARENT,WRAP_CONTENT);
+        return b;
+    }
+
+    private java.util.function.IntSupplier dateMark(LinearLayout p,int scope){
+        add(p,label("包装上印了什么？",17,INK,true),20);
+        add(p,label("日期标示方式 · GB 7718—2025 第 4.7 条",13,MUTED,false),4);
+        RadioGroup marks=new RadioGroup(activity);
+        RadioButton normal=radio(marks,Products.DATE_MARKS[0]+"（常用）");
+        RadioButton alternate=radio(marks,Products.DATE_MARKS[1]);
+        add(p,marks,4);
+        TextView hint=label("",14,TEAL,false);add(p,hint,4);
+        LinearLayout detail=card(PAPER);pad(detail,10,10,10,10);
+        detail.addView(label("省略生产日期的依据（满足一项即可）",14,INK,true));
+        RadioGroup reasons=new RadioGroup(activity);
+        RadioButton longer=radio(reasons,Products.LONG_LIFE);
+        RadioButton smaller=radio(reasons,Products.SMALL_PACK);
+        RadioButton pending=radio(reasons,"暂不确定，留待复核");
+        detail.addView(reasons);
+        add(detail,label("请按整个包装判断，不能只量瓶盖。\n6 个月不能直接换算成 180 天。",13,MUTED,false),4);
+        add(p,detail,8);
+        reasons.check((scope==1?longer:scope==2?smaller:pending).getId());
+        marks.setOnCheckedChangeListener((g,id)->{
+            boolean common=id==normal.getId();
+            detail.setVisibility(common?View.GONE:View.VISIBLE);
+            hint.setText(common?"示例　生产日期 2027-04-01\n　　　保质期到期日 2027-05-04"
+                :"示例　保质期 6 个月\n　　　保质期到期日 2027-10-01");
+        });
+        marks.check((scope==0?normal:alternate).getId());
+        return ()->normal.isChecked()?0:longer.isChecked()?1:smaller.isChecked()?2:3;
+    }
+
     private void editor(int slot,boolean group){
         try{
             String type=group?"groups":"products";
@@ -938,7 +983,7 @@ public final class Screen {
             };
             amount.setOnClickListener(v->wheel("扣减天数",cut[0],false,n->{cut[0]=n;update.run();}));
             custom.setOnCheckedChangeListener((v,on)->update.run());update.run();p.addView(amount,MATCH_PARENT,WRAP_CONTENT);
-            Spinner scope=group?null:spinner(p,"日期标示方式",Products.SCOPES,row.optInt("scope"));
+            java.util.function.IntSupplier scope=group?null:dateMark(p,row.optInt("scope"));
             Spinner start=group?null:spinner(p,"实物同时标天数时的起算方式",Products.STARTS,row.optInt("start"));
             CheckBox plain=group?null:check(p,"无前缀，首行生产日、次行到期日",row.optBoolean("plain"));
             CheckBox disabled=group?null:check(p,"停用产品",row.optBoolean("disabled"));
@@ -971,7 +1016,7 @@ public final class Screen {
                             Products.saveValues(root,row,values);
                             for(String field:added.keySet())Products.saveChoices(root,field,added.get(field));
                             row.put("location",location.getText().toString().trim()).put("spec",spec.getText().toString().trim()).put("group",g).put("start",start.getSelectedItemPosition())
-                                .put("scope",scope.getSelectedItemPosition()).put("plain",plain.isChecked()).put("disabled",disabled.isChecked());
+                                .put("scope",scope.getAsInt()).put("plain",plain.isChecked()).put("disabled",disabled.isChecked());
                             if(use)Products.productRule(root,pos);
                             else if(pos==products.selectedIndex()&&disabled.isChecked())root.put("selected",-1);
                         }
@@ -1014,6 +1059,11 @@ public final class Screen {
         add(p,smallButton("恢复为 2 天",()->defaults(2)),6);
         LinearLayout opts=panel();
         opts.addView(label("核验偏好",17,INK,true));
+        check(opts,"拍照后直接核验",products.option("quickCapture")).setOnCheckedChangeListener((b,on)->{
+            if(!commit(x->x.put("quickCapture",on)))render();
+        });
+        add(opts,label("开启后，按一次快门就开始核验。关闭后使用系统相机，可先确认照片。",14,MUTED,false),2);
+        divider(opts);
         String[] keys={"sound","vibrate","photo"};
         String[] titles={"结果提示音","结果振动","保存照片缩略图到记录"};
         for(int i=0;i<keys.length;i++){
@@ -1185,7 +1235,10 @@ public final class Screen {
     }
     private void review(Products.Entry item){
         LinearLayout p=column();pad(p,20,10,20,8);
-        CheckBox period=check(p,"已核实包装保质期（允许省略生产日时）",verified);
+        int scope=item==null?0:item.row.optInt("scope");
+        boolean allowed=scope==1||scope==2;
+        add(p,label(item==null?Products.DATE_MARKS[0]:item.mark(),15,TEAL,true),4);
+        CheckBox period=allowed?check(p,"已在实物包装上核实保质期",verified):null;
         CheckBox absent=check(p,"已查看完整包装，确认缺少必填日期",missing);
         EditText printed=input("实物另印保质期天数时填写");
         printed.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -1200,7 +1253,7 @@ public final class Screen {
             String s=printed.getText().toString().trim();
             if(!s.isEmpty()&&!s.matches("[1-9][0-9]{0,3}")){printed.setError("请输入 1–9999 天");return;}
             markedDays=s.isEmpty()?0:Integer.parseInt(s);
-            verified=period.isChecked();missing=absent.isChecked();checks=notes.getText().toString();saved=false;dlg.dismiss();render();
+            reviewed=true;verified=period!=null&&period.isChecked();missing=absent.isChecked();checks=notes.getText().toString();saved=false;dlg.dismiss();render();
         });
     }
     private void chooseOrderDate() {

@@ -125,7 +125,7 @@ final class Products {
     int size(){return array("products").length();}
     int selectedIndex(){return data.optInt("selected",-1);}
     int defaultCut(){return data.optInt("defaultCut",2);}
-    boolean option(String k){return data.optBoolean(k,false);}
+    boolean option(String k){return data.optBoolean(k,"quickCapture".equals(k));}
     JSONObject group(int id){return array("groups").optJSONObject(id);}
     static final int[] PRESETS={30,35,40,45,60,90};
     static final int LIFE=1,CUT=2,LOCATION=4,FORMAT=8;
@@ -192,7 +192,22 @@ final class Products {
     }
     static final List<String> BUILT_INS=Collections.unmodifiableList(Arrays.asList(
         "保质期","扣减天数","喷码位置","喷码格式","规格","日期标示方式","起算方式"));
-    static final String[] SCOPES={"生产日＋到期日","保质期＋到期日（已确认 ≥6 个月）","保质期＋到期日（已确认 ≤20 cm²）","适用条件待确认"};
+    // These values are also keys in previously saved filter groups. Only translate for display.
+    private static final String[] SCOPES={"生产日＋到期日","保质期＋到期日（已确认 ≥6 个月）","保质期＋到期日（已确认 ≤20 cm²）","适用条件待确认"};
+    static final String[] DATE_MARKS={"生产日期＋保质期到期日","保质期＋保质期到期日"};
+    static final String LONG_LIFE="保质期达到 6 个月或更长";
+    static final String SMALL_PACK="包装物或包装容器的最大表面面积不超过 20 平方厘米";
+    static String displayValue(String field,String value){
+        if(value.isEmpty())return "（未填）";
+        if(!"日期标示方式".equals(field))return value;
+        switch(Arrays.asList(SCOPES).indexOf(value)){
+            case 0:return DATE_MARKS[0];
+            case 1:return DATE_MARKS[1]+"（"+LONG_LIFE+"）";
+            case 2:return DATE_MARKS[1]+"（"+SMALL_PACK+"）";
+            case 3:return DATE_MARKS[1]+"（条件待确认）";
+            default:return value;
+        }
+    }
     static final String[] STARTS={"待确认","生产当天为第 1 天","生产次日为第 1 天"};
     static List<String> strings(JSONArray a){
         List<String> names=new ArrayList<>();
@@ -357,7 +372,7 @@ final class Products {
             List<String> lines=new ArrayList<>();
             for(Map.Entry<String,Set<String>> e:criteria.entrySet()){
                 List<String> labels=new ArrayList<>();
-                for(String v:e.getValue())labels.add(v.isEmpty()?"（未填）":v);
+                for(String v:e.getValue())labels.add(displayValue(e.getKey(),v));
                 lines.add(e.getKey()+" · "+String.join("、",labels));
             }
             if(lines.isEmpty())lines.add("手动选择成员");
@@ -445,7 +460,7 @@ final class Products {
     static String fieldLabel(String key,String value){
         if(value.isEmpty())return key+"未填";
         if(key.equals("保质期")||key.equals("扣减天数")||key.equals("喷码格式"))return value;
-        return key+"「"+value.replace("」","」」")+"」";
+        return key+"「"+displayValue(key,value).replace("」","」」")+"」";
     }
     String details(Entry entry){
         List<String> parts=new ArrayList<>();
@@ -514,6 +529,7 @@ final class Products {
             period=days>0?days+" 天":p.optString("period","按原标示");
             source=p.optInt("cut",-1)>=0?"产品":g!=null&&g.optInt("cut",-1)>=0?"分组":"软件";
         }
+        String mark(){return displayValue("日期标示方式",value(this,"日期标示方式"));}
         String rule(){return period+(days>0?"  ·  "+source+"扣 "+cut+" 天":"  ·  不折算天数");}
     }
 }

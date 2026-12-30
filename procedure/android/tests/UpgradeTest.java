@@ -12,6 +12,14 @@ public class UpgradeTest {
         Path dir=Files.createTempDirectory(Paths.get(".build"),"migration-");
         Products a=new Products(dir,seed);
         expect(a.size()==40&&a.array("groups").length()==0&&a.autoMask()==0,"no forced groups");
+        expect(a.option("quickCapture")&&!a.option("photo"),"direct capture default, thumbnail opt-in");
+        a.change(x->x.put("quickCapture",false));
+        Products cameraReload=new Products(dir,seed);
+        expect(!cameraReload.option("quickCapture"),"retain system camera preference");
+        JSONObject backup=new JSONObject(new String(cameraReload.exportData(),StandardCharsets.UTF_8));
+        a.change(x->x.put("quickCapture",true));
+        a.restore(backup);
+        expect(!a.option("quickCapture"),"restore camera preference");
         expect(a.presets().size()==6&&a.presets().contains(35),"day presets");
         a.change(x->Products.dayRule(x,35,-1));
         expect(a.current().cut==2&&a.current().days==35&&a.selectedIndex()==-1,"day only");
@@ -80,6 +88,11 @@ public class UpgradeTest {
         byte[] restoredData=b.exportData();
         b.change(x->Products.editField(x,"客户",null));
         expect(!b.grouping().contains("客户")&&b.value(b.at(0),"客户").isEmpty()&&b.value(b.at(0),"产线").equals("1"),"delete attribute");
+        b.change(x->x.getJSONArray("products").getJSONObject(0).put("scope",2));
+        Products.FilterGroup original=new Products.FilterGroup(null);
+        original.criteria.put("日期标示方式",Set.of("保质期＋到期日（已确认 ≤20 cm²）"));
+        expect(original.contains(b,0)&&original.summary().contains("包装物或包装容器的最大表面面积"),"old filter, new label");
+        expect(b.buckets(List.of("日期标示方式")).keySet().stream().anyMatch(s->s.contains("20 平方厘米")),"clear area label");
         b.restore(new JSONObject(new String(restoredData,StandardCharsets.UTF_8)));
         expect(b.value(b.at(1),"客户").equals("A")&&b.grouping().contains("客户")&&b.current().cut==0,"restore custom fields");
         for(String invalid:new String[]{"","客户","规格","保质期","  "}){
@@ -137,6 +150,11 @@ public class UpgradeTest {
         expect(new Inspection("20261221","20270123",null,35,2,null,false,false,false,35,1,false).state.equals("异常"),"label conflict");
         expect(new Inspection(null,"20270123",null,0,2,null,true,true,false,0,0,false).state.equals("待复核"),"missing date");
         expect(new Inspection("20270229",null,null,null,2,null,false,false,false,0,0,false).state.equals("异常"),"known issue");
+        Inspection pending=new Inspection("20261221","20270123",null,35,2,null,false,false,false,0,0,true);
+        expect(pending.state.equals("待复核")&&pending.label.contains("确认能否省略"),"unconfirmed exception");
+        Inspection allowed=new Inspection(null,"20270123",null,35,2,null,true,true,false,0,0,false);
+        expect(allowed.state.equals("待复核")&&allowed.label.contains("可省略")&&allowed.expected==null,"no enterprise pass without production date");
+        expect(new Inspection(null,"20270123",null,35,2,null,true,false,false,0,0,false).label.contains("请核实"),"inspect actual label");
         System.out.println("OK: catalog, preservation, upgrade, failure recovery and inspection");
     }
 }

@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    static final int CAMERA=11, ALBUM=12, EXPORT=13, IMPORT=14;
+    static final int CAMERA=11, ALBUM=12, EXPORT=13, IMPORT=14, QUICK=15;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private DateOcr ocr;
     private Screen screen;
@@ -43,7 +43,35 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out){screen.saveState(out);super.onSaveInstanceState(out);}
     private File local(){return new File(getCacheDir(),"reading.img");}
     public void onBackPressed(){if(!screen.back())super.onBackPressed();}
+    public void onRequestPermissionsResult(int request,String[] names,int[] grants){
+        super.onRequestPermissionsResult(request,names,grants);
+        if(request!=CAMERA)return;
+        if(grants.length>0 && grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){
+            pick(CAMERA);return;
+        }
+        new AlertDialog.Builder(this).setTitle("未开启相机权限")
+            .setMessage("拍照需要相机权限。可以从相册选择照片，或到系统设置中授权。")
+            .setNegativeButton("取消",null).setPositiveButton("从相册选择",(d,w)->pick(ALBUM))
+            .setNeutralButton("去设置",(d,w)->{
+                try{startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:"+getPackageName())));}
+                catch(ActivityNotFoundException e){notice("请在系统设置中打开相机权限");}
+            }).show();
+    }
     void pick(int type){
+        if(type==CAMERA){
+            if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{android.Manifest.permission.CAMERA},CAMERA);
+                return;
+            }
+            if(products.option("quickCapture")){
+                startActivityForResult(new Intent(this,QuickCameraActivity.class),QUICK);
+                return;
+            }
+        }
+        launchPicker(type);
+    }
+    private void launchPicker(int type){
         Intent i;
         try{
             if(type==CAMERA){
@@ -64,7 +92,18 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request,int code,Intent result){
         super.onActivityResult(request,code,result);
         if(request==CAMERA)revokeUriPermission(PhotoProvider.URI,3);
-        if(code!=RESULT_OK)return;
+        if(request==QUICK && code==RESULT_FIRST_USER){
+            new AlertDialog.Builder(this).setTitle("无法使用快捷拍照")
+                .setMessage("可以改用系统相机拍摄，或从相册选择照片。本次选择不会修改拍照设置。")
+                .setNegativeButton("取消",null).setNeutralButton("相册",(d,w)->pick(ALBUM))
+                .setPositiveButton("系统相机",(d,w)->launchPicker(CAMERA)).show();
+            return;
+        }
+        if(request==QUICK)request=CAMERA;
+        if(code!=RESULT_OK){
+            if(request==CAMERA)PhotoProvider.file(this).delete();
+            return;
+        }
         Uri uri=request==CAMERA?Uri.fromFile(PhotoProvider.file(this)):result==null?null:result.getData();
         if(uri==null){notice("未收到文件");return;}
         if(request==CAMERA||request==ALBUM){process(uri);return;}
