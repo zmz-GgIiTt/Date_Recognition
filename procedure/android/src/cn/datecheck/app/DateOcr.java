@@ -43,6 +43,7 @@ public final class DateOcr implements AutoCloseable {
     static final class Reading {
         String pd, bb, issue, time;
         boolean needsTemplate;
+        int previewMode;
         boolean complete() {return pd != null && bb != null;}
         int count() {return (pd == null ? 0 : 1) + (bb == null ? 0 : 1);}
         Reading conflict() {
@@ -333,6 +334,36 @@ public final class DateOcr implements AutoCloseable {
         }
         for(int p=0;p<ch.length;p++)ch[p]=(faint?hist[ch[p]]:ch[p])*0x010101;
         return ch;
+    }
+
+    // Reuse a successful orientation and contrast setting for the next frame of this bottle.
+    // Only the preprocessing choice is reused. Each reading still comes from fresh pixels.
+    Reading preview(int[] pixels,int width,int height,boolean plain,int preferred) throws OrtException {
+        Reading best=new Reading();
+        int[] sharp=null;
+        // A faint-ink vote at 736 must be confirmed at 672 on the next frame.
+        // Never let a different preprocessing path silently replace that confirmation.
+        if(preferred==5){
+            Photo faint=new Photo(enhance(pixels,width,height,true),width,height,false);
+            Reading confirmation=scan(faint,672,plain,true);
+            confirmation.previewMode=2;
+            return confirmation.complete()?confirmation:confirmation.conflict();
+        }
+        for(int i=0;i<5;i++){
+            int mode=i==0?preferred:i<=preferred?i-1:i;
+            boolean sharpen=mode==1||mode==4;
+            if(sharpen&&sharp==null)sharp=enhance(pixels,width,height,false);
+            int[] image=mode==2?enhance(pixels,width,height,true):sharpen?sharp:pixels;
+            Photo photo=new Photo(image,width,height,mode>=3);
+            Reading current=scan(photo,sharpen?640:736,plain,mode==2);
+            current.previewMode=mode==2?5:mode;
+            if(current.issue!=null)return current;
+            if((current.pd!=null&&best.pd!=null&&!current.pd.equals(best.pd))||
+               (current.bb!=null&&best.bb!=null&&!current.bb.equals(best.bb)))return best.conflict();
+            if(current.complete())return current;
+            if(current.count()>best.count())best=current;
+        }
+        return best;
     }
 
     public Reading recognize(int[] pixels,int width,int height) throws OrtException {

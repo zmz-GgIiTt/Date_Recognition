@@ -36,7 +36,7 @@ public final class DeviceTest extends Instrumentation {
     public void onStart(){
         Bundle result=new Bundle();
         StringBuilder log=new StringBuilder();
-        int ok=0,wrong=0;
+        int ok=0,wrong=0,previewOk=0,previewWrong=0,inTime=0;
         try {
             AssetManager a=getTargetContext().getAssets(), test=getContext().getAssets();
             Products p=new Products(getTargetContext().getFilesDir().toPath(),read(a,"catalog.json"));
@@ -77,13 +77,32 @@ public final class DeviceTest extends Instrumentation {
                         String[] target=labels[i-1].split("-");
                         boolean match=("202612"+target[0]).equals(r.pd)&&("2027"+target[1]).equals(r.bb)&&r.issue==null;
                         if(match)ok++;else if(r.complete())wrong++;
-                        log.append(i+" "+r.pd+" "+r.bb+" "+(match?"OK":"CHECK")+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
+                        long previewStart=android.os.SystemClock.elapsedRealtime();
+                        DateOcr.Reading live=ocr.preview(px,w,h,false,0);
+                        if(live.complete()){
+                            LiveGate gate=new LiveGate();
+                            int[] sample={0xffffffff};
+                            gate.calibrate(new int[]{0xff000000});
+                            gate.observe(0,sample);gate.observe(200,sample);gate.observe(300,sample);
+                            int nextMode=live.previewMode;
+                            for(int vote=0;vote<3;vote++){
+                                DateOcr.Reading again=vote==0?live:ocr.preview(px,w,h,false,nextMode);
+                                nextMode=again.previewMode;
+                                boolean locked=gate.vote(gate.epoch,again.pd,again.bb,again.issue!=null);
+                                if(locked!=(vote==2))throw new AssertionError("preview consensus failed");
+                            }
+                            if(!gate.expired(300+android.os.SystemClock.elapsedRealtime()-previewStart))inTime++;
+                            if(("202612"+target[0]).equals(live.pd)&&("2027"+target[1]).equals(live.bb))previewOk++;
+                            else previewWrong++;
+                        }
+                        log.append("preview "+i+" "+live.pd+" "+live.bb+" "+(android.os.SystemClock.elapsedRealtime()-previewStart)+"ms | ");
+                        log.append(i+" "+r.pd+" "+r.bb+" "+(match?"OK":"CHECK")+" "+(previewStart-t)+"ms\n");
                     }
                 }
-                log.append("correct="+ok+" wrong="+wrong);
+                log.append("correct="+ok+" wrong="+wrong+" previewOnly="+previewOk+" previewWrong="+previewWrong+" threeWithinBudget="+inTime);
             }
         }catch(Throwable ex){log.append(android.util.Log.getStackTraceString(ex));}
         result.putString("stream","\n"+log.toString()+"\n");
-        finish(ok==23&&wrong==0?-1:0,result);
+        finish(ok==23&&wrong==0&&previewOk>=22&&previewWrong==0?-1:0,result);
     }
 }

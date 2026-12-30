@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    static final int CAMERA=11, ALBUM=12, EXPORT=13, IMPORT=14, QUICK=15;
+    static final int CAMERA=11, ALBUM=12, EXPORT=13, IMPORT=14, QUICK=15, LIVE=16;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private DateOcr ocr;
     private Screen screen;
@@ -45,9 +45,9 @@ public final class MainActivity extends Activity {
     public void onBackPressed(){if(!screen.back())super.onBackPressed();}
     public void onRequestPermissionsResult(int request,String[] names,int[] grants){
         super.onRequestPermissionsResult(request,names,grants);
-        if(request!=CAMERA)return;
+        if(request!=CAMERA&&request!=LIVE)return;
         if(grants.length>0 && grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){
-            pick(CAMERA);return;
+            pick(request);return;
         }
         new AlertDialog.Builder(this).setTitle("未开启相机权限")
             .setMessage("拍照需要相机权限。可以从相册选择照片，或到系统设置中授权。")
@@ -59,9 +59,15 @@ public final class MainActivity extends Activity {
             }).show();
     }
     void pick(int type){
-        if(type==CAMERA){
+        if(type==CAMERA||type==LIVE){
             if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
-                requestPermissions(new String[]{android.Manifest.permission.CAMERA},CAMERA);
+                requestPermissions(new String[]{android.Manifest.permission.CAMERA},type);
+                return;
+            }
+            if(type==LIVE){
+                if(products.current()==null){notice("请先选择产品、保质期或分组");return;}
+                startActivityForResult(new Intent(this,QuickCameraActivity.class)
+                    .putExtra("live",true).putExtra("order",screen.order()),LIVE);
                 return;
             }
             if(products.option("quickCapture")){
@@ -92,6 +98,10 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request,int code,Intent result){
         super.onActivityResult(request,code,result);
         if(request==CAMERA)revokeUriPermission(PhotoProvider.URI,3);
+        if(request==LIVE){
+            if(code==RESULT_FIRST_USER)notice("无法启动连续识别，请使用单拍或相册");
+            return;
+        }
         if(request==QUICK && code==RESULT_FIRST_USER){
             new AlertDialog.Builder(this).setTitle("无法使用快捷拍照")
                 .setMessage("可以改用系统相机拍摄，或从相册选择照片。本次选择不会修改拍照设置。")

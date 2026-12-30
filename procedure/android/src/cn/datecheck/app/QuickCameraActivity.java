@@ -17,7 +17,7 @@ import java.util.Arrays;
 
 import static android.view.ViewGroup.LayoutParams.*;
 
-/** One shutter press, one JPEG. Camera lifecycle and callbacks are serialized on the UI thread. */
+/** Single still capture or opt-in continuous preview. Camera lifecycle and callbacks are serialized on the UI thread. */
 public final class QuickCameraActivity extends Activity implements TextureView.SurfaceTextureListener {
     private final Handler main=new Handler(Looper.getMainLooper());
     private TextureView view;
@@ -25,8 +25,9 @@ public final class QuickCameraActivity extends Activity implements TextureView.S
     private boolean resumed;
     private Shot current;
 
-    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
-    private TextView text(String title,int size){
+    private LiveSession live;
+    int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    TextView text(String title,int size){
         TextView t=new TextView(this);
         t.setText(title);t.setTextColor(Color.WHITE);t.setTextSize(size);t.setGravity(Gravity.CENTER);
         return t;
@@ -59,6 +60,13 @@ public final class QuickCameraActivity extends Activity implements TextureView.S
         };
         frame.addView(guide,MATCH_PARENT,MATCH_PARENT);
         root.addView(frame,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
+        if(getIntent().getBooleanExtra("live",false)){
+            try{
+                live=new LiveSession(this,view,hint,root);
+                setContentView(root);
+            }catch(Exception e){setResult(RESULT_FIRST_USER);finish();}
+            return;
+        }
         LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER);
         bar.setPadding(0,dp(16),0,dp(16));
         TextView cancel=text("取消",16);cancel.setOnClickListener(v->finish());
@@ -81,11 +89,14 @@ public final class QuickCameraActivity extends Activity implements TextureView.S
     public void onSurfaceTextureSizeChanged(SurfaceTexture t,int w,int h){
         if(current!=null && current.preview!=null)current.transform();
     }
-    public void onSurfaceTextureUpdated(SurfaceTexture t){}
+    public void onSurfaceTextureUpdated(SurfaceTexture t){if(live!=null)live.frame();}
+    protected void onDestroy(){if(live!=null)live.close();super.onDestroy();}
     private void enable(boolean on,String message){
+        if(live!=null){if(on)live.ready();else hint.setText(message);return;}
         shutter.setEnabled(on);shutter.setAlpha(on?1f:.45f);hint.setText(message);
     }
     private void release(){
+        if(live!=null)live.pause();
         Shot old=current;current=null;
         if(old!=null)old.close();
     }
@@ -161,8 +172,10 @@ public final class QuickCameraActivity extends Activity implements TextureView.S
                     SurfaceTexture buffer=view.getSurfaceTexture();
                     buffer.setDefaultBufferSize(preview.getWidth(),preview.getHeight());
                     surface=new Surface(buffer);
-                    reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),ImageFormat.JPEG,2);
-                    reader.setOnImageAvailableListener(this::receive,main);
+                    if(live==null){
+                        reader=ImageReader.newInstance(jpeg.getWidth(),jpeg.getHeight(),ImageFormat.JPEG,2);
+                        reader.setOnImageAvailableListener(this::receive,main);
+                    }
                     manager.openCamera(id,this,main);
                     return;
                 }
@@ -175,7 +188,7 @@ public final class QuickCameraActivity extends Activity implements TextureView.S
             if(!active()){d.close();return;}
             device=d;
             try{
-                d.createCaptureSession(Arrays.asList(surface,reader.getSurface()),new CameraCaptureSession.StateCallback(){
+                d.createCaptureSession(live==null?Arrays.asList(surface,reader.getSurface()):Arrays.asList(surface),new CameraCaptureSession.StateCallback(){
                     public void onConfigureFailed(CameraCaptureSession s){fail();}
                     public void onConfigured(CameraCaptureSession s){
                         if(!active()){s.close();return;}

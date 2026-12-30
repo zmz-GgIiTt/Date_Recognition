@@ -7,7 +7,7 @@ $tools="$sdk\android-15"
 $jar="$sdk\android-35\android.jar"
 $ort="$sdk\ort"
 $key="$base\.signing"
-$dest="$PSScriptRoot\release"
+$dest="$PSScriptRoot\release\APK"
 function Check-Exit { if($LASTEXITCODE) { throw "Build step failed with exit code $LASTEXITCODE" } }
 New-Item -ItemType Directory -Force -Path "$w\classes","$w\dex",$dest | Out-Null
 $manifest=Get-Content -LiteralPath "$PSScriptRoot\AndroidManifest.xml" -Encoding utf8 -Raw

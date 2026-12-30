@@ -157,7 +157,7 @@ public final class Screen {
             LinearLayout hero = card(0xffe3f3ee);
             pad(hero, 16, 22, 16, 22);
             hero.setGravity(Gravity.CENTER);
-            hero.addView(new Artwork(activity, Artwork.Kind.CAP, TEAL), dp(140), dp(140));
+            hero.addView(new Artwork(activity, Artwork.Kind.CAP, TEAL), dp(94), dp(94));
             TextView caption = label(error == null ? product==null?"拍清包装上的日期区域":"拍清"+(product.row.optString("location").isEmpty()?"包装":product.row.optString("location"))+"上的日期" : error, 17,
                     error == null ? INK : 0xff9a381f, true);
             caption.setGravity(Gravity.CENTER);
@@ -166,6 +166,10 @@ public final class Screen {
             help.setGravity(Gravity.CENTER);
             add(hero, help, 6);
             add(body, hero, 14);
+        }
+        if(!processing){
+            TextView live=smallButton("连续识别  ·  免按快门",()->activity.pick(MainActivity.LIVE));
+            add(body,live,12);
         }
         View camera = action(Artwork.Kind.CAMERA, passed ? "拍下一件" : hasResult ? "重新拍照" : "拍照识别", true, onCamera);
         View album = action(Artwork.Kind.GALLERY, "相册", false, onAlbum);
@@ -327,6 +331,7 @@ public final class Screen {
     private String clock,filter="",checks="";
     private final String[] tabs={"核验","产品","记录","设置"};
 
+    String order(){return orderPd;}
     void close(){history.close();}
     boolean back(){
         if(tab!=0){go(0);return true;}
