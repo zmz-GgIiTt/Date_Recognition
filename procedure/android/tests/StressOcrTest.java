@@ -36,7 +36,7 @@ public class StressOcrTest {
                 long ms=(System.nanoTime()-t)/1000000;total+=ms;
                 String[] dates=OcrTest.labels[i-1].split("-");
                 boolean pass=("202612"+dates[0]).equals(r.pd)&&("2027"+dates[1]).equals(r.bb)
-                    &&OcrTest.times[i-1].equals(r.time==null?"-":r.time)&&r.issue==null;
+                    &&OcrTest.times[i-1].equals(r.time==null?"-":r.time)&&r.check(PrintFormat.AUTO)==null;
                 if(pass)ok++;
                 else if(r.complete()&&r.check(PrintFormat.AUTO)==null)wrong++;
                 System.out.println(i+" "+r.pd+" "+r.time+" "+r.bb+" "+(pass?"OK":"CHECK")+" "+ms+"ms "+r.issue);

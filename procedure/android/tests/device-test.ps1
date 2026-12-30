@@ -1,4 +1,4 @@
-param([string]$Jdk="D:\pycharm\PyCharm 2026.1.4\jbr",[string]$GoldSample,[string[]]$ExtraSamples=@())
+param([string]$Jdk="D:\pycharm\PyCharm 2026.1.4\jbr",[string]$GoldSample,[string[]]$ExtraSamples=@(),[string]$GoldTriple)
 $ErrorActionPreference="Stop"
 function Check-Exit {if($LASTEXITCODE){throw "Test build failed $LASTEXITCODE"}}
 $base=(Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -15,6 +15,7 @@ $times=[regex]::Match((Get-Content "$PSScriptRoot\OcrTest.java" -Raw),'times="([
 if($times.Split(" ").Length -ne 23){throw "Missing times"}
 Set-Content "$w\assets\times.txt" -Value $times -Encoding ascii
 if($GoldSample){Copy-Item -LiteralPath $GoldSample -Destination "$w\assets\gold.jpg"}
+if($GoldTriple){Copy-Item -LiteralPath $GoldTriple -Destination "$w\assets\gold3.jpg"}
 Set-Content "$w\assets\truth.txt" -Value $truth -Encoding ascii
 for($i=0;$i -lt $ExtraSamples.Length;$i++){
     Copy-Item -LiteralPath $ExtraSamples[$i] -Destination "$w\assets\sample-$i.jpg"

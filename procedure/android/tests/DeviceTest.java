@@ -33,11 +33,12 @@ public final class DeviceTest extends Instrumentation {
             if(h.counts("")[0]!=30||h.counts("")[2]!=0)throw new AssertionError("delete");
         }
     }
-    private void goldTest(AssetManager test,DateOcr ocr,StringBuilder log)throws Exception{
-        if(!java.util.Arrays.asList(test.list("")).contains("gold.jpg"))return;
+    private void goldTest(AssetManager test,DateOcr ocr,StringBuilder log,String name,String time)throws Exception{
+        if(!java.util.Arrays.asList(test.list("")).contains(name))return;
+        PrintFormat format=time==null?PrintFormat.PD2:PrintFormat.PD3;
         File file=File.createTempFile("gold",".jpg",getTargetContext().getCacheDir());
         try{
-            try(FileOutputStream out=new FileOutputStream(file)){out.write(read(test,"gold.jpg"));}
+            try(FileOutputStream out=new FileOutputStream(file)){out.write(read(test,name));}
             Bitmap image=MainActivity.decode(file);
             for(int width:new int[]{0,720,1024}){
                 Bitmap b=image;
@@ -53,11 +54,11 @@ public final class DeviceTest extends Instrumentation {
                 int mode=0;
                 for(int i=0;i<(width==0?1:3);i++){
                     long t=android.os.SystemClock.elapsedRealtime();
-                    DateOcr.Reading r=width==0?ocr.recognize(px,w,h,PrintFormat.PD2):ocr.preview(px,w,h,PrintFormat.PD2,mode);
+                    DateOcr.Reading r=width==0?ocr.recognize(px,w,h,PrintFormat.AUTO):ocr.preview(px,w,h,PrintFormat.AUTO,mode);
                     mode=r.previewMode;
-                    log.append("gold "+w+"x"+h+" "+r.pd+" "+r.bb+" mode="+mode+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
-                    if(!"20261225".equals(r.pd)||!"20270128".equals(r.bb)||r.check(PrintFormat.PD2)!=null)
-                        throw new AssertionError("gold sample");
+                    log.append(name+" "+w+"x"+h+" "+r.pd+" "+r.time+" "+r.bb+" mode="+mode+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
+                    if(!"20261225".equals(r.pd)||!"20270128".equals(r.bb)||r.check(format)!=null||
+                            !java.util.Objects.equals(time,r.time))throw new AssertionError(name+" "+r.check(format));
                 }
             }
             image.recycle();
@@ -74,7 +75,7 @@ public final class DeviceTest extends Instrumentation {
                 int[] px=new int[w*h];b.getPixels(px,0,w,0,0,w,h);b.recycle();
                 long t=android.os.SystemClock.elapsedRealtime();
                 DateOcr.Reading r=ocr.recognize(px,w,h);
-                log.append(name+" "+r.pd+" "+r.time+" "+r.bb+" "+r.issue+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
+                log.append(name+" "+r.pd+" "+r.time+" "+r.bb+" "+r.check(PrintFormat.AUTO)+" "+(android.os.SystemClock.elapsedRealtime()-t)+"ms\n");
             }finally{f.delete();}
         }
     }
@@ -113,7 +114,8 @@ public final class DeviceTest extends Instrumentation {
             String[] times=new String(read(test,"times.txt"),StandardCharsets.UTF_8).trim().split(" ");
             String[] labels=new String(read(test,"truth.txt"),StandardCharsets.UTF_8).trim().split(" ");
             try(DateOcr ocr=new DateOcr(read(a,"det.onnx"),read(a,"rec.onnx"),a.open("chars.txt"))){
-                goldTest(test,ocr,log);
+                goldTest(test,ocr,log,"gold.jpg",null);
+                goldTest(test,ocr,log,"gold3.jpg","17:50:47");
                 extraPhotos(test,ocr,log);
                 for(int i=1;i<=labels.length;i++){
                     try(InputStream in=test.open("image"+i+".png")){
@@ -123,7 +125,7 @@ public final class DeviceTest extends Instrumentation {
                         long t=android.os.SystemClock.elapsedRealtime();
                         DateOcr.Reading r=ocr.recognize(px,w,h);
                         String[] target=labels[i-1].split("-");
-                        boolean match=("202612"+target[0]).equals(r.pd)&&("2027"+target[1]).equals(r.bb)&&r.issue==null
+                        boolean match=("202612"+target[0]).equals(r.pd)&&("2027"+target[1]).equals(r.bb)&&r.check(PrintFormat.AUTO)==null
                             &&times[i-1].equals(r.time==null?"-":r.time);
                         if(match)ok++;else if(r.complete())wrong++;
                         long previewStart=android.os.SystemClock.elapsedRealtime();
@@ -138,7 +140,7 @@ public final class DeviceTest extends Instrumentation {
                             for(int vote=0;vote<3;vote++){
                                 DateOcr.Reading again=vote==0?live:ocr.preview(px,w,h,PrintFormat.AUTO,nextMode);
                                 nextMode=again.previewMode;
-                                boolean locked=gate.vote(gate.epoch,again.pd,again.bb,again.time,again.issue!=null,false);
+                                boolean locked=gate.vote(gate.epoch,again.pd,again.bb,again.time,again.check(PrintFormat.AUTO)!=null,false);
                                 if(locked!=(vote==2))throw new AssertionError("preview consensus failed");
                             }
                             if(!gate.expired(300+android.os.SystemClock.elapsedRealtime()-previewStart))inTime++;

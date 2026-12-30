@@ -20,7 +20,7 @@ public class OcrTest {
                 long start=System.nanoTime();
                 DateOcr.Reading r=engine.recognize(img.getRGB(0,0,w,h,null,0,w),w,h);
                 String[] ab=labels[i-1].split("-");
-                boolean pass=("202612"+ab[0]).equals(r.pd)&&("2027"+ab[1]).equals(r.bb)&&r.issue==null
+                boolean pass=("202612"+ab[0]).equals(r.pd)&&("2027"+ab[1]).equals(r.bb)&&r.check(PrintFormat.AUTO)==null
                     &&times[i-1].equals(r.time==null?"-":r.time);
                 if(pass)ok++;else if(r.complete())wrong++;
                 System.out.println(i+" "+r.pd+" "+r.time+" "+r.bb+" "+(pass?"OK":"CHECK")+" "+((System.nanoTime()-start)/1000000)+"ms "+r.issue);

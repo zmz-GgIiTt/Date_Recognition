@@ -43,9 +43,11 @@ public final class DateOcr implements AutoCloseable {
 
     static final class Reading {
         String pd, bb, issue, time;
+        boolean missingMiddle;
         PrintFormat format=PrintFormat.AUTO;
         boolean readable(){return complete()||pd!=null&&format.single();}
         String check(PrintFormat expected){
+            if(issue==null&&missingMiddle)return "日期之间可能还有一行时间，请拍清中间一行后复核";
             return issue!=null?issue:expected.review(format,time);
         }
         int previewMode;
@@ -102,9 +104,15 @@ public final class DateOcr implements AutoCloseable {
     private static final class Box {
         double x,y,w,h,u,v,score;
         boolean reverse;
+        boolean aligned(Box b){
+            // A nearly vertical axis can flip sign between rows. Compare the
+            // actual reading directions after decoding each line.
+            double dot=u*b.u+v*b.v;
+            return (reverse==b.reverse?dot:-dot)>.90;
+        }
         boolean adjacent(Box b) {
             double dx=x-b.x,dy=y-b.y,across=Math.abs(dx*v-dy*u);
-            return reverse==b.reverse && b.w>.55*w && b.w<1.8*w && Math.abs(u*b.u+v*b.v)>.90
+            return aligned(b) && b.w>.55*w && b.w<1.8*w
                     && Math.abs(dx*u+dy*v)<.55*w && across>.32*h && across<3*h;
         }
     }
@@ -280,7 +288,7 @@ public final class DateOcr implements AutoCloseable {
         return ((other.y-first.y)*first.u-(other.x-first.x)*first.v)*(first.reverse?-1:1);
     }
     private static boolean clockFits(Box first,Box clock,Box last){
-        if(first==null||clock.reverse!=first.reverse||Math.abs(clock.u*first.u+clock.v*first.v)<.90)return false;
+        if(first==null||!first.aligned(clock))return false;
         double d=below(first,clock),offset=(clock.x-first.x)*first.u+(clock.y-first.y)*first.v;
         return Math.abs(offset)<.50*first.w&&d>.25*first.h&&d<2.1*first.h&&
                (last==null||below(first,last)>d+.25*first.h);
@@ -365,8 +373,15 @@ public final class DateOcr implements AutoCloseable {
         if(pd!=null&&bb!=null&&!pd.adjacent(bb))return r.conflict();
         // The detector sometimes skips the narrow time row between two long
         // date lines. Sample the gap itself, never infer a time from the dates.
-        if(pd!=null&&bb!=null&&(r.format==PrintFormat.PD2||r.format==PrintFormat.PLAIN2)
-                &&clock==null&&below(pd,bb)>.60*(pd.h+bb.h)){
+        // Vertical text can produce inflated box heights. Compare the separation
+        // with line length too, before accepting a pair as a two-line code.
+        if(pd!=null&&bb!=null&&(r.format==PrintFormat.PD2||r.format==PrintFormat.PLAIN2)){
+            double gap=below(pd,bb);
+            r.missingMiddle=r.format==PrintFormat.PD2
+                    ?gap>.10*(pd.w+bb.w)&&gap>.52*(pd.h+bb.h)
+                    :gap>.75*(pd.h+bb.h);
+        }
+        if(r.missingMiddle&&clock==null){
             Box middle=new Box();
             middle.x=(pd.x+bb.x)*.5;middle.y=(pd.y+bb.y)*.5;
             middle.u=pd.u;middle.v=pd.v;
@@ -380,6 +395,7 @@ public final class DateOcr implements AutoCloseable {
         }
         if(clock!=null&&pd!=null&&clockFits(pd,clock,bb)&&(!stamp.startsWith("~")||bb!=null)){
             r.time=stamp.replace("~","");
+            r.missingMiddle=false;
             if(r.format==PrintFormat.PD2)r.format=PrintFormat.PD3;
             if(r.format==PrintFormat.PLAIN2)r.format=PrintFormat.PLAIN3;
             if(r.format==PrintFormat.DATE)r.format=PrintFormat.SPLIT;
@@ -474,18 +490,21 @@ public final class DateOcr implements AutoCloseable {
         if((next.pd!=null&&best.pd!=null&&!next.pd.equals(best.pd))||
            (next.bb!=null&&best.bb!=null&&!next.bb.equals(best.bb))||
            (next.time!=null&&best.time!=null&&!next.time.equals(best.time)))return best.conflict();
+        if(next.complete()&&best.complete()&&best.time==null&&next.missingMiddle)return next;
         return next.count()>best.count()||next.count()==best.count()&&next.time!=null?next:best;
     }
 
     private static boolean finished(Reading r,PrintFormat expected){
         if(r.issue!=null)return true;
-        if(!r.readable())return false;
+        if(!r.readable()||r.missingMiddle)return false;
         if(r.check(expected)==null)return true;
         // A complete but different layout is a review decision. Never retry until
         // a visible middle time is dropped just to fit a two-line template.
         return r.complete()&&(r.time!=null||!expected.timed());
     }
 
+    // Each mode has two orientations, with the odd number denoting a quarter turn.
+    private static final int GOLD_CLOCK=4,GOLD_RED=6,GOLD_COLOR=8;
     private Reading scanWarm(int[] pixels,int width,int height,PrintFormat expected,int preferred)throws OrtException{
         Reading best=new Reading();
         int tint=warmTint(pixels,width,height);
@@ -493,24 +512,43 @@ public final class DateOcr implements AutoCloseable {
         // Pale metallic ink has little luminance contrast but changes saturation.
         // Use a red/blue difference first, retaining the original red-only fallback.
         boolean closeUp=Math.max(width,height)>=1200;
-        if(tint!=DARK_GOLD||closeUp){
-            int[] ink=warmInk(pixels,width,height,tint==DARK_GOLD?BRIGHT_GOLD:tint);
+        boolean useClock=preferred==GOLD_CLOCK||preferred==GOLD_CLOCK+1;
+        boolean useColor=preferred==GOLD_COLOR||preferred==GOLD_COLOR+1;
+        int[] contrast=null;
+        if(!useClock&&(tint!=DARK_GOLD||closeUp||useColor||expected==PrintFormat.PD3)){
+            contrast=warmInk(pixels,width,height,tint==DARK_GOLD?BRIGHT_GOLD:tint);
+            int limit=closeUp?672:tint==BRIGHT_GOLD?512:tint==PALE_GOLD?608:576;
             for(int pass=0;pass<2;pass++){
-                boolean turn=(preferred==9)^(pass==1);
-                Reading current=scan(new Photo(ink,width,height,turn),closeUp?672:tint==PALE_GOLD?608:512,false);
-                current.previewMode=turn?9:8;
+                boolean turn=(preferred==GOLD_COLOR+1)^(pass==1);
+                Reading current=scan(new Photo(contrast,width,height,turn),limit,false);
+                current.previewMode=GOLD_COLOR+(turn?1:0);
                 best=prefer(best,current);
                 if(finished(best,expected))return best;
             }
         }
         int[] ink=warmInk(pixels,width,height,DARK_GOLD);
         for(int pass=0;pass<2;pass++){
-            boolean turn=(preferred==7)^(pass==1);
+            boolean turn=(preferred==GOLD_RED+1||preferred==GOLD_CLOCK+1)^(pass==1);
             Photo photo=new Photo(ink,width,height,turn);
-            Reading current=scan(photo,672,false);
-            if(current.count()>0&&!finished(current,expected))
+            Reading current=scan(photo,useClock?640:672,false);
+            current.previewMode=(useClock?GOLD_CLOCK:GOLD_RED)+(turn?1:0);
+            if(current.missingMiddle){
+                // The narrow clock can disappear at a single detector scale.
+                Reading retry=scan(photo,useClock?672:640,false);
+                retry.previewMode=(useClock?GOLD_RED:GOLD_CLOCK)+(turn?1:0);
+                best=prefer(best,prefer(current,retry));
+                if(finished(best,expected))return best;
+                if(contrast==null)contrast=warmInk(pixels,width,height,BRIGHT_GOLD);
+                Reading detail=scan(new Photo(contrast,width,height,turn),576,false);
+                detail.previewMode=GOLD_COLOR+(turn?1:0);
+                best=prefer(best,detail);
+                if(finished(best,expected))return best;
+                continue;
+            }
+            if(current.count()>0&&!finished(current,expected)){
                 current=prefer(current,scan(photo,736,false));
-            current.previewMode=turn?7:6;
+                current.previewMode=GOLD_RED+(turn?1:0);
+            }
             best=prefer(best,current);
             if(finished(best,expected))return best;
         }
@@ -557,7 +595,7 @@ public final class DateOcr implements AutoCloseable {
         int[] sharp=null,faint=null;
         Pass first=preferred>=FIRST_PASS?Pass.values()[preferred-FIRST_PASS]:null;
         if(!live&&warm&&Math.max(width,height)>1200)
-            first=best.previewMode==7||best.previewMode==9?Pass.TURN_LARGE:Pass.LARGE;
+            first=(best.previewMode&1)==1?Pass.TURN_LARGE:Pass.LARGE;
         for(int i=-1;i<order.length;i++){
             Pass mode=i<0?first:order[i];
             if(mode==null||i>=0&&mode==first)continue;
@@ -577,7 +615,7 @@ public final class DateOcr implements AutoCloseable {
             }
             boolean confirmedLayout=best.complete()&&current.complete()&&best.format==current.format;
             best=prefer(best,current);
-            if(confirmedLayout||finished(best,expected))return best;
+            if((confirmedLayout&&!best.missingMiddle)||finished(best,expected))return best;
             if(i<0&&warm&&preferred>=FIRST_PASS){
                 best=prefer(best,scanWarm(pixels,width,height,expected,0));
                 if(finished(best,expected))return best;

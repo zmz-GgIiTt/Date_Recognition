@@ -1,18 +1,18 @@
-# 食品日期核验 · Android 0.3.2
+# 食品日期核验 · Android 0.3.3
 
 ## 棕黄瓶盖和三行喷码
 
-棕黄底会自动增强字迹，无需选颜色。反光遮住数字时请转动瓶盖，让亮斑离开喷码。相册支持侧转照片。连续识别时请把全部喷码横放在框内，避免上下行被截掉。
+打开相机或相册时会提前加载识别模型。棕黄底会自动增强字迹，无需选颜色。反光遮住数字时请转动瓶盖，让亮斑离开喷码。相册支持侧转照片。连续识别时请把全部喷码横放在框内，避免上下行被截掉。
 
 在「产品 → 编辑 → 喷码格式」按实物选择。预置档案取自两张工作表。升级时按名称和规格补齐旧版缺失的格式，保留自定义规则、分组、扣减和已有记录。
 
-- 三行可选「PD / 时间 / BB」或「日期 / 时间 / 到期日」。按产品核验时须读全时、分、秒。只读到两行日期时需复核，生产时间单独显示，不参与天数计算。
+- 三行可选「PD / 时间 / BB」或「日期 / 时间 / 到期日」。按产品核验时须读全时、分、秒。生产时间单独显示，不参与天数计算。如果上下两行之间可能有时间，程序会换一个识别尺寸复查。仍然读不清时请复核，不会推算生产时间。
 - 无前缀的多行日期需要先选匹配产品，按印刷顺序核对。也支持 P / E、侧面日期带时间和到期日、单行日期、日期加 RG、日期与时间分行等格式。
 - 只有生产日期或时间、缺少实印到期日时，不能自动核验通过。请查看包装其他位置。生产日期加保质期再减扣减天数只用于算应印日期。
 
 ## 安装与首次核验
 
-在 Android 8.0 及以上设备上打开本地 `release/APK/DateCheck-0.3.2.apk`。适配 arm64-v8a、armeabi-v7a 和 x86_64。安装包内含企业产品目录，限内部测试。模型已内置，应用不请求联网权限。
+在 Android 8.0 及以上设备上打开本地 `release/APK/DateCheck-0.3.3.apk`。适配 arm64-v8a、armeabi-v7a 和 x86_64。安装包内含企业产品目录，限内部测试。模型已内置，应用不请求联网权限。
 
 **新手入口**　打开「设置 → 使用手册」。首屏介绍第一次核验，点「目录」可跳到拍摄、结果复核、连续识别、保质期与扣减、日期标示方式、产品分组或记录备份。点「上一页」「下一页」顺序阅读。首尾页的「去核验」会打开核验页并保留原规则，点左上角「设置」或系统返回键可回到设置。
 
@@ -109,5 +109,6 @@ $env:PYTHONPATH="$PWD\.build\p2o202;$PWD\procedure\.venv\Lib\site-packages"
 - 签名脚本在验证签名后才复制 APK 到 `release/APK`。用于模拟升级的 `-UpgradeFixture` 生成低版本号测试包，不分发。
 - `tests/RulesTest.java` 校验日历与喷码规则，`tests/UpgradeTest.java` 校验配置迁移和故障保护。两者在桌面 JVM 运行。完整图片回归还需要本地 `procedure/results/workbook-audit/originals/image1.png` 至 `image23.png`。
 - 执行 `python -B procedure/android/tests/layout_cases.py "产品瓶盖喷码信息表(1).xlsx"` 生成本地测试数据，再用 `tests/LayoutOcrTest.java` 渲染并回放两张表的排版。排版测试与真实照片分开统计。
-- 构建应用后执行 `./procedure/android/tests/device-test.ps1`。可传入 `-GoldSample` 指定测试用的棕黄盖原图，额外检查相册解码及两种预览裁切。在专用模拟器依次安装正式包和 `.build/device-test.apk`，运行 `adb shell am instrument -w cn.datecheck.regression/cn.datecheck.app.DeviceTest`。核对升级前后的配置摘要以及 23 张的逐图结果。测试 APK 包含照片，只限内部测试。
+- 构建应用后执行 `./procedure/android/tests/device-test.ps1`。可用 `-GoldSample` 和 `-GoldTriple` 分别指定两行与三行棕黄盖回归样本，检查相册解码及两种预览裁切。用 `-ExtraSamples` 传入额外照片路径列表，逐项核对日志中的日期和时间。在专用模拟器依次安装正式包和 `.build/device-test.apk`，运行 `adb shell am instrument -w cn.datecheck.regression/cn.datecheck.app.DeviceTest`。核对升级前后的配置摘要以及 23 张的逐图结果。测试 APK 包含照片，只限内部测试。
 - `tests/LiveGateTest.java` 使用合成色样和模拟读数验证 20 瓶、同码换瓶、停留、短暂失焦、半行冲突、暂停和切换规则。设备测试分别输出单拍结果、预览算法对同一原图的三次读取结果及计时。原图回放不含实际相机的曝光、裁切、取帧和换瓶开销。
+- `tests/StressOcrTest.java` 使用同一批原图生成缩小、倾斜与低对比度变体。变体属于模拟测试，不能当作新增实拍样本。
